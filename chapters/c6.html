@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C6 物件偵測（Part 1）</title>
+  <meta name="description" content="電腦視覺 C6（Part 1）：物件偵測、IoU、NMS、TP／FP／FN、Precision／Recall、mAP、COCO、R-CNN、Fast R-CNN、Faster R-CNN">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script defer src="../assets/highlighter.js"></script>
+  <script defer src="../assets/common.js"></script>
+  <script defer src="c6.js"></script>
+</head>
+<body data-chapter="c6">
+<div class="layout">
+<nav class="toc" aria-label="本頁目錄"></nav>
+<main>
+  <p class="eyebrow">C6 Part 1 · 講義：c6_object_detection_pt1</p>
+  <h1>📦 物件偵測（Part 1）：評估指標與 R-CNN 家族</h1>
+
+  <h2 id="story">📖 故事版：第 6 集：一顆一顆框出來</h2>
+  <div class="story">
+    <h4>場景 1｜阿明的新問題：不只要知道「有」</h4>
+    <p>梨園的事辦完，阿明又來了：「農會要我們報產量。你能不能看一張照片，告訴我樹上<strong>有幾顆</strong>蘋果、<strong>各在哪裡</strong>？」</p>
+    <p>小視想了想。到目前為止它做的都是<strong>影像分類（Image Classification）</strong>：整張圖給一個答案，「這張有蘋果」。可是一張圖裡有 12 顆蘋果時，分類只會說一次「蘋果」。阿明要的是<strong>物件偵測（Object Detection）</strong>，要同時做兩件事：</p>
+    <ul>
+      <li><strong>定位（Localization）</strong>：物體在哪裡，用一個<strong>邊界框（Bounding Box）</strong>框起來。</li>
+      <li><strong>分類</strong>：框裡的東西是什麼。</li>
+    </ul>
+    <p>偵測器對每個偵測到的物件輸出三樣東西：<strong>邊界框、類別標籤、信心分數（confidence score）</strong>。小視查了資料，深度學習的偵測器分兩派：<strong>兩階段（Two-Stage）</strong>先找「可能有東西的區域」（region proposals）再分類修正，例如 R-CNN 家族；<strong>單階段（One-Stage, Single-Shot）</strong>一次前向傳遞就直接輸出框和類別，比較快，例如 YOLO、SSD。小視決定先從兩階段學起，因為它的步驟拆得最清楚。</p>
+
+    <h4>場景 2｜框得好不好：覆蓋率會騙人</h4>
+    <p>小視先想：怎麼判斷自己框得好不好？阿明手畫了一個標準答案的綠框（100×100），小視畫了兩個紅框。</p>
+    <ul>
+      <li>紅框 1：90×100，整個在綠框裡面。覆蓋了綠框的 90%。</li>
+      <li>紅框 2：300×300，大到把半棵樹都框進去，但也覆蓋了綠框的 90%。</li>
+    </ul>
+    <p>「兩個都 90%，可是紅框 2 明明很爛。」小視發現只看覆蓋率不行，要同時考慮框的大小。它改用<strong>交集除以聯集（Intersection over Union, IoU）</strong>：</p>
+    <ul>
+      <li>紅框 1：交集 9,000，聯集 \(10{,}000+9{,}000-9{,}000=10{,}000\)，IoU = 0.9。</li>
+      <li>紅框 2：交集 9,000，聯集 \(10{,}000+90{,}000-9{,}000=91{,}000\)，IoU ≈ 0.099。</li>
+    </ul>
+    <p>「框太大，聯集就跟著變大，IoU 立刻掉下來。」小視記下：<strong>IoU 越高，框越好</strong>，它同時懲罰框偏掉和框太大。</p>
+
+    <h4>場景 3｜同一顆蘋果被框了好幾次</h4>
+    <p>小視第一次試跑，畫面上一顆蘋果周圍疊了三、四個框。原來模型常對同一個物件輸出很多個重疊的框。小視用<strong>非極大值抑制（Non-Maximum Suppression, NMS）</strong>清理：</p>
+    <ol>
+      <li>把所有框放進候選清單，挑信心分數最高的 A（0.95）移到保留清單。</li>
+      <li>算其他框和 A 的 IoU：B 和 A 重疊 0.747，超過門檻 0.5，判定是同一顆，刪掉；E 和 A 只有 0.143，留著。</li>
+      <li>剩下的候選裡最高的是 C（0.80），保留；D 和 C 的 IoU 0.653，刪掉。</li>
+      <li>最後剩 E（0.60），保留。結果是 A、C、E 三個框。</li>
+    </ol>
+    <p>阿明問：「NMS 要用標準答案嗎？」小視說：「不用，這裡比的是<strong>預測框和預測框</strong>。而且每個類別分開做，蘋果的框不會把葉子的框刪掉。」</p>
+
+    <h4>場景 4｜阿明追問：到底準不準？</h4>
+    <p>小視拿講義的例子給阿明看：圖裡有兩隻狗（真實框 A、B），模型給了 3 個預測框，IoU 門檻 0.5，依信心分數由高到低配對：</p>
+    <ul>
+      <li>P1（0.95）和 A 的 IoU 0.80 → <strong>TP</strong>，A 被配走。</li>
+      <li>P2（0.85）和 A 的 IoU 0.70，但 A 已經被配對了 → 重複框，<strong>FP</strong>。</li>
+      <li>P3（0.60）和 B 的 IoU 只有 0.40，沒到門檻 → <strong>FP</strong>。</li>
+      <li>B 沒被任何框配到 → <strong>FN</strong>。</li>
+    </ul>
+    <p>TP = 1、FP = 2、FN = 1。阿明問：「那 TN 呢？」小視說：「物件偵測沒有 TN。圖裡『沒有物件、也沒被框』的地方有無限多個，數不完。」所以只能用不需要 TN 的 Precision 和 Recall。</p>
+
+    <h4>場景 5｜找得齊 vs 框得準</h4>
+    <p>小視比較兩個模型。模型一把貓也框成狗：3 個框對 2 個，<strong>Precision = 2/3</strong>，但兩隻狗都找到，<strong>Recall = 1</strong>。模型二 3 隻狗漏了中間那隻：Recall = 2/3，但框出來的都對，Precision = 1。</p>
+    <p>小視調低<strong>信心分數門檻（Confidence Threshold）</strong>，漏掉的狗出現了，Recall 上升，可是多了亂框的，Precision 下降。它把門檻從高到低一格一格調，記下每一組 (Recall, Precision)，畫成 <strong>PR 曲線</strong>。曲線下的面積就是<strong>平均精確度（Average Precision, AP）</strong>。</p>
+    <p>小視用一個小例子算：5 顆真實的蘋果、8 個預測框，依信心分數排序後是「對、對、錯、對、錯、對、錯、錯」，AP ≈ 0.683。每個類別各算一個 AP，再平均就是 <strong>mAP（mean Average Precision）</strong>。AP@0.5 表示 IoU 門檻設 0.5；<strong>COCO</strong> 資料集用的 AP@[.5:.95] 則是把門檻從 0.5 到 0.95 都算一遍再平均，要求更嚴格。</p>
+
+    <h4>場景 6｜第一代：R-CNN</h4>
+    <p>小視開始學真正的偵測器。<strong>R-CNN（Regions with CNN features）</strong>，名字裡的 R 是 Region，不是 RNN。它分四步：</p>
+    <ol>
+      <li><strong>選擇性搜尋（Selective Search）</strong>：一種不用訓練的傳統方法，先把影像切成很多小區塊，反覆合併最相似的相鄰區塊，過程中出現過的區塊都框起來，產生約 2,000 個候選區域。</li>
+      <li>每個候選區域縮放成 <strong>227×227</strong>，送進 CNN，得到 <strong>4,096 維</strong>特徵向量。</li>
+      <li>特徵送進<strong>每個類別各自的 SVM</strong>，判斷是不是這一類。</li>
+      <li>用<strong>邊界框回歸（Bounding-Box Regression）</strong>微調框的位置。</li>
+    </ol>
+    <p>小視問：「CNN 都已經會分類了，為什麼還要 SVM？」講義說：微調 CNN 時 IoU ≥ 0.5 的區域都算正樣本，裡面有很多框得不準的；SVM 只拿真實框當正樣本，對定位要求更嚴格，效果較好。</p>
+    <p>它又問：「回歸器為什麼不直接預測新座標？」因為 CNN 只看得到框裡的內容，不知道框在整張圖的哪裡。所以改預測「框該怎麼調整」：中心平移多少、寬高縮放多少。例如候選框中心 (100, 100)、寬 50、高 80，真實框中心 (110, 90)、寬 60、高 100，目標就是 \(t_x=0.2\)、\(t_y=-0.125\)、\(t_w=\ln1.2\approx0.182\)、\(t_h=\ln1.25\approx0.223\)。</p>
+    <p>可是它跑一張圖要好久：2,000 個區域，<strong>每個都各自過一次 CNN</strong>，很多重疊的部分重複算。訓練也要分成 CNN、SVM、回歸器三段，還得先把所有特徵存到硬碟。</p>
+
+    <h4>場景 7｜整張圖只算一次：Fast R-CNN</h4>
+    <p><strong>Fast R-CNN</strong> 的想法是：整張圖<strong>只過一次 CNN</strong>，得到特徵圖，再把每個候選區域（Region of Interest, ROI）的座標投影到特徵圖上，直接擷取那一塊特徵。</p>
+    <p>小視遇到新問題：每個 ROI 大小不一樣，可是後面全連接層要固定大小的輸入（VGG 要 7×7）。解法是 <strong>ROI Pooling</strong>：不管 ROI 多大，都切成 7×7 個格子，每格取最大值。小視用 5×7 的小 ROI 試做 2×2 輸出：高切成 2 列和 3 列，寬切成 3 欄和 4 欄，每格取最大，得到 2×2。</p>
+    <p>Fast R-CNN 也拿掉了 SVM，改用 softmax 分類，和框回歸<strong>一起訓練</strong>。訓練快了約 10 倍，推論（不含候選區域）快 100 倍以上。可是加上 Selective Search 還是要 2.3 秒，<strong>候選區域變成新瓶頸</strong>。</p>
+
+    <h4>場景 8｜換掉 Selective Search：Faster R-CNN</h4>
+    <p><strong>Faster R-CNN</strong> 用一個神經網路，<strong>區域提議網路（Region Proposal Network, RPN）</strong>，取代 Selective Search，而且和偵測網路共用卷積特徵圖，產生候選區域只要約 10 毫秒（Selective Search 約 2 秒）。</p>
+    <p>RPN 的起點是 <strong>Anchor</strong>：事先定義好不同大小、不同長寬比的框。原論文用 3 種尺寸（128²、256²、512²）× 3 種長寬比（1:1、1:2、2:1），每個位置 <strong>k = 9</strong> 個。小視算 VGG16 處理約 1000×600 的影像：特徵圖約 60×40，\(60\times40\times9=21{,}600\)，大約 2 萬個 anchor。</p>
+    <p>RPN 在特徵圖上用 3×3 卷積滑動，每個位置接兩個分支：物件分支每個 anchor 輸出 2 個分數（物件／背景），共 \(2\times9=18\) 個；位移分支每個 anchor 輸出 4 個調整值，共 \(4\times9=36\) 個。RPN <strong>只判斷有沒有物件，不分類別</strong>。經過 NMS 留下分數最高的約 300 個框，交給後面的 Fast R-CNN 分類和精修。</p>
+
+    <h4>場景 9｜阿明追問：還能更快嗎？</h4>
+    <p>阿明看小視一張一張跑，嘆了口氣：「採收車開過去，你要即時告訴我哪顆熟了。兩階段還是太慢。」小視想到講義上的另一派：一次前向傳遞就把框和類別一起算出來。「下一集，我來學 You Only Look Once。」（→ C6-2）</p>
+
+    <h4>小視的筆記本｜本集學到的判斷法</h4>
+    <ul>
+      <li><strong>分類 vs 偵測</strong>：要知道「在哪裡、有幾個」就是偵測；輸出是框 ＋ 類別 ＋ 信心分數。</li>
+      <li><strong>框得好不好</strong>：看 IoU，不看覆蓋率；IoU = 交集 ÷ 聯集。</li>
+      <li><strong>IoU 的兩個用途</strong>：NMS 比「預測框 vs 預測框」去重複；評估比「預測框 vs 真實框」判 TP／FP。</li>
+      <li><strong>TP／FP／FN</strong>：IoU ≥ 門檻且真實框還沒被配走才是 TP；重複框、IoU 不夠、類別錯都是 FP；沒被配到的真實框是 FN；沒有 TN。</li>
+      <li><strong>門檻</strong>：信心門檻調低 → Recall ↑、Precision ↓；整條 PR 曲線下面積 = AP，各類平均 = mAP。</li>
+      <li><strong>R-CNN 家族一路改進</strong>：R-CNN（每區過一次 CNN）→ Fast R-CNN（整張圖一次 ＋ ROI Pooling ＋ 一起訓練）→ Faster R-CNN（RPN ＋ anchor 取代 Selective Search）。</li>
+    </ul>
+    <p class="story-note">故事是幫助記憶的改寫，細節與數字以下方筆記為準。<span class="tag add">補充</span></p>
+  </div>
+
+  <h2 id="qa">❓ 問答閱讀筆記</h2>
+  <div class="qa">
+    <p class="qa-lead">依講義順序，把本章用「問題 → 答案」整理一次，答案長度以能直接寫在考卷上為準，老師的關鍵字用粗體。點問題看答案，先自己想再打開。</p>
+
+    <h4>物件偵測是什麼（2.1～2.2）</h4>
+    <details class="qa-item"><summary>Q1. 物件偵測和影像分類有什麼不同？偵測器輸出什麼？</summary><div>
+      <p>影像分類是對<strong>整張影像</strong>給一個類別；物件偵測要對影像中的<strong>每個物件</strong>分別處理，同時做兩件事：<strong>定位（Localization）</strong>：找出物體位置；<strong>物件分類</strong>：判斷該區域是什麼。偵測器對每個偵測到的物件輸出<strong>邊界框、類別標籤與信心分數</strong>。</p>
+      <div class="qa-plain">
+        <p><strong>💬 白話</strong>：分類只回答「這張照片有沒有狗」；偵測要回答「狗在哪裡、有幾隻」。</p>
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：一張有 2 隻狗、1 隻貓的照片，分類輸出 1 個標籤；偵測輸出 3 組（框, 類別, 信心），例如（[40,40,140,140], 狗, 0.95）。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q2. Two-Stage 與 One-Stage 偵測器的差異？各舉例。</summary><div>
+      <ul>
+        <li><strong>Two-Stage（兩階段）</strong>：先產生<strong>候選區域（region proposals）</strong>，再對各區域分類與邊界框修正。例：R-CNN、Fast R-CNN、Faster R-CNN。</li>
+        <li><strong>One-Stage（單階段，Single-Shot）</strong>：<strong>單次前向傳遞</strong>直接預測邊界框與類別，<strong>速度較快</strong>。例：SSD、YOLO、RetinaNet、EfficientDet。</li>
+      </ul>
+    </div></details>
+
+    <h4>IoU 與 NMS（2.3～2.4）</h4>
+    <details class="qa-item"><summary>Q3. 什麼是 IoU？為什麼不能只看覆蓋率？IoU 在偵測中有哪兩個用途？</summary><div>
+      <p>IoU（Intersection over Union）= 兩框<strong>交集面積 ÷ 聯集面積</strong>，考慮重疊部分與邊界框大小的比率，<strong>IoU 越高，邊界框越好</strong>。只看「覆蓋了真實框幾成」會被很大的框騙：大框也能覆蓋 90%，但聯集很大，IoU 很低。</p>
+      <p>兩個用途：</p>
+      <ol>
+        <li><strong>NMS</strong>：比較<strong>預測框與預測框</strong>，去除重複的框。</li>
+        <li><strong>評估</strong>：比較<strong>預測框與真實框</strong>，判定預測是否正確（TP／FP）。</li>
+      </ol>
+      <p>例 <span class="tag add">補充</span>：真實框 100×100，紅框 90×100 在裡面 → IoU 0.9；紅框 300×300 也蓋住 90% → IoU = 9,000 ÷ 91,000 ≈ 0.099。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q4. NMS（Non-Maximum Suppression）的目的與步驟？</summary><div>
+      <p>目的：模型常對同一物件輸出多個重疊的框，NMS <strong>去除重複偵測，每個物件只保留一個框</strong>（每個類別分開進行）。</p>
+      <ol>
+        <li>所有預測框放入候選清單。</li>
+        <li>選出<strong>信心分數最高</strong>的框，移到保留清單。</li>
+        <li>計算候選清單中其餘框與這個框的 IoU。</li>
+        <li><strong>IoU 超過門檻（常用約 0.5）</strong>的框視為重複，從候選清單移除。</li>
+        <li>重複 2～4，直到候選清單清空。</li>
+      </ol>
+      <p>注意：這裡的 IoU 是<strong>預測框之間</strong>的比較，<strong>不需要真實框</strong>。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：A 0.95、B 0.85（和 A 的 IoU 0.747）、C 0.80、D 0.70（和 C 的 IoU 0.653）、E 0.60（和 A 的 IoU 0.143），門檻 0.5 → 保留 A、C、E。</p>
+      </div>
+    </div></details>
+
+    <h4>評估：TP／FP／FN、Precision／Recall、mAP（2.5～2.7）</h4>
+    <details class="qa-item"><summary>Q5. 物件偵測怎麼判定 TP、FP、FN？為什麼沒有 TN？</summary><div>
+      <p>每個類別分開，預測框依<strong>信心分數由高到低</strong>逐一配對：</p>
+      <ul>
+        <li><strong>TP</strong>：與同類別真實框的 <strong>IoU ≥ 門檻（常用 0.5）</strong>，且該真實框<strong>尚未被配對</strong>。</li>
+        <li><strong>FP</strong>：IoU 未達門檻、<strong>重複框</strong>到同一物件，或類別錯誤。</li>
+        <li><strong>FN</strong>：沒有被任何預測框配對到的真實框。</li>
+      </ul>
+      <p><strong>沒有 TN</strong>：影像中「沒有物件、也沒被框」的區域無限多，無法計數。</p>
+      <p>例（講義）：兩隻狗 A、B；P1（0.95，IoU_A 0.80）TP；P2（0.85，IoU_A 0.70，A 已配對）FP；P3（0.60，IoU_B 0.40）FP；B 未配對 FN → TP = 1、FP = 2、FN = 1。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q6. Precision 與 Recall 在偵測中的意義？調整信心分數門檻有什麼影響？</summary><div>
+      <ul>
+        <li><strong>Precision = TP ÷ (TP + FP)</strong>：模型說是狗的框裡，有多少真的是狗（框得準）。</li>
+        <li><strong>Recall = TP ÷ (TP + FN)</strong>：所有真正的狗裡，有多少被找到（找得齊）。</li>
+      </ul>
+      <p><strong>降低信心分數門檻</strong> → 原本漏掉的被偵測到，<strong>Recall 提高</strong>；但錯誤的框也變多，<strong>Precision 下降</strong>。逐步調整門檻，記錄每組 Precision、Recall，就能畫出 <strong>PR 曲線</strong>。</p>
+      <p>例（講義）：模型一把貓誤判（FP）→ P = 2/3、R = 2/2 = 1；模型二 3 隻狗漏 1 隻（FN）→ R = 2/3、P = 2/2 = 1。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q7. AP、mAP、AP@0.5、AP@[.5:.95] 分別是什麼？</summary><div>
+      <ul>
+        <li><strong>AP（Average Precision）</strong>：<strong>Precision-Recall 曲線下的面積</strong>，會隨 IoU 門檻而改變。</li>
+        <li><strong>mAP</strong>：所有類別 AP 的平均，是<strong>比較物件偵測模型最常用的標準指標</strong>。</li>
+        <li><strong>AP@0.5</strong>：IoU 門檻設為 0.5 時算出的 AP。</li>
+        <li><strong>AP@[.5:.95]</strong>：COCO 的主要指標，IoU 門檻從 0.5 到 0.95（每 0.05 一個）各算 AP 再平均 <span class="tag add">補充</span>，要求框得更準。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：5 個真實物件、8 個預測依信心排序為「對對錯對錯對錯錯」，AP = 0.4×1 + 0.2×0.75 + 0.2×0.667 ≈ 0.683；若另一類 AP 0.80，mAP = (0.683 + 0.80) ÷ 2 ≈ 0.742。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q8. COCO 資料集的基本資料？</summary><div>
+      <p>COCO（Common Objects in Context），Microsoft 2014 年發布，是<strong>物件偵測最常用的基準資料集</strong>：約 <strong>33 萬張影像、80 個類別、超過 150 萬個標註物件</strong>；提供偵測、實例分割、關鍵點偵測、影像描述等標註；主要指標 <strong>AP@[.5:.95]</strong>，另報告 AP@0.5、AP@0.75 與小、中、大物件的 AP。</p>
+    </div></details>
+
+    <h4>R-CNN 家族（2.8～2.10）</h4>
+    <details class="qa-item"><summary>Q9. R-CNN 的流程？Selective Search 怎麼產生候選區域？</summary><div>
+      <ol>
+        <li><strong>候選區域生成</strong>：用 <strong>Selective Search</strong> 每張圖產生約 <strong>2k 個</strong>候選區域。</li>
+        <li><strong>特徵提取</strong>：每個區域縮放成 <strong>227×227</strong> 送入 CNN，輸出 <strong>4096 維</strong>特徵。</li>
+        <li><strong>類別判斷</strong>：特徵送入<strong>每一類的 SVM</strong> 判斷是否屬於該類。</li>
+        <li><strong>位置精修</strong>：用<strong>回歸器</strong>修正候選框位置。</li>
+      </ol>
+      <p>Selective Search（傳統方法、<strong>不需要訓練</strong>）：依像素相似度切成大量小區塊 → 計算相鄰區塊相似度（顏色、紋理、大小、形狀吻合度）→ 合併最相似的兩塊 → 重複直到整張合成一個 → 過程中出現過的每個區塊都框起來當候選區域。缺點：<strong>慢（每張約 2 秒）</strong>，後來被 Faster R-CNN 的 RPN 取代。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q10. R-CNN 為什麼用 SVM 分類，而不直接用 CNN？</summary><div>
+      <p>微調 CNN 時，<strong>IoU ≥ 0.5</strong> 的區域都算正樣本，包含許多<strong>定位不準</strong>的框；SVM <strong>只以真實框為正樣本</strong>（負樣本是 IoU &lt; 0.3 的區域），<strong>對定位要求更嚴格</strong>，效果較好。後來 Fast R-CNN 改善訓練方式後就不再需要 SVM。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q11. R-CNN 的位置精修預測什麼？為什麼不直接預測新座標？</summary><div>
+      <p>每個類別各訓練一個<strong>線性回歸器</strong>，輸入 CNN 特徵，預測<strong>四個轉換參數</strong>：兩個控制<strong>中心點平移</strong>，兩個控制<strong>寬高縮放</strong>。不直接預測座標，是因為 <strong>CNN 只看得到框內的內容，不知道框在整張影像中的位置</strong>，所以改為預測「框該怎麼調整」，再套用到候選框原本的座標上。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：候選框中心 (100,100)、寬 50、高 80；真實框中心 (110,90)、寬 60、高 100 → \(t_x=10/50=0.2\)、\(t_y=-10/80=-0.125\)、\(t_w=\ln(60/50)\approx0.182\)、\(t_h=\ln(100/80)\approx0.223\)。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q12. R-CNN 有哪些缺點？</summary><div>
+      <ul>
+        <li><strong>速度慢</strong>：約 2000 個候選區域<strong>各自送進 CNN</strong>，大量重複運算。</li>
+        <li><strong>訓練繁瑣</strong>：CNN 微調、SVM、回歸器<strong>三階段各自訓練</strong>，無法一起最佳化。</li>
+        <li><strong>佔儲存空間</strong>：訓練 SVM 和回歸器前要先把所有特徵存到硬碟。</li>
+        <li><strong>候選區域生成是瓶頸</strong>：Selective Search 無法透過訓練改進，且速度慢。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q13. Fast R-CNN 做了哪三個改進？ROI Pooling 的作用是什麼？</summary><div>
+      <ol>
+        <li><strong>整張影像只過一次 CNN</strong>：得到特徵圖後，把 ROI 座標投影到特徵圖上擷取特徵（候選區域仍用 Selective Search）。</li>
+        <li><strong>ROI Pooling</strong>：把大小不一的 ROI 特徵<strong>統一成固定尺寸</strong>（例如 7×7，把 ROI 切成 7×7 格、每格取最大值），才能送進全連接層，並<strong>沿用預訓練 VGG 的 FC 層</strong>。</li>
+        <li><strong>分類與回歸一起訓練</strong>：拿掉 SVM，改用 softmax，和邊界框回歸同時訓練，不再分階段。</li>
+      </ol>
+      <p>效果：訓練快約 10 倍、推論（不含候選區域）快 100 倍以上；但含 Selective Search 仍需 2.3 秒，<strong>候選區域成為新瓶頸</strong> → Faster R-CNN。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q14. Faster R-CNN 的 Anchor 與 RPN 是什麼？</summary><div>
+      <ul>
+        <li><strong>RPN（Region Proposal Network）</strong>：用神經網路<strong>取代 Selective Search</strong>產生候選區域，和偵測網路<strong>共用卷積特徵圖</strong>，只需約 <strong>10 毫秒</strong>（SS 約 2 秒）。</li>
+        <li><strong>Anchor</strong>：預先定義好<strong>不同大小、不同長寬比</strong>的框，當候選區域的「起點」。原文 3 種尺寸（128²、256²、512²）× 3 種長寬比（1:1、1:2、2:1），每個位置 <strong>k = 9</strong> 個。</li>
+        <li>RPN 在特徵圖上用 <strong>3×3 卷積</strong>滑動，每個位置兩個分支：物件分支每個 anchor 2 個分數（物件／背景），共 <strong>18</strong>；位移分支每個 anchor 4 個調整參數，共 <strong>36</strong>。</li>
+        <li>RPN <strong>只判斷有沒有物件，不判斷類別</strong>；NMS 後取分數最高約 <strong>300 個</strong>送入 Fast R-CNN。</li>
+      </ul>
+      <p>例（講義）：VGG16、約 1000×600 → 特徵圖約 60×40 → \(60\times40\times9\approx20{,}000\) 個 anchor。</p>
+    </div></details>
+  </div>
+
+  <h2 id="summary">1. 本章重點摘要</h2>
+  <p>物件偵測（Object Detection）要在一張影像裡找出每個物件，同時完成<strong>定位</strong>（邊界框）與<strong>分類</strong>，輸出框、類別與信心分數。偵測器分成兩階段（先產生候選區域，例如 R-CNN 家族）與單階段（一次前向傳遞，例如 YOLO、SSD；見 <a href="c6-2.html">C6-2</a>）。</p>
+  <p>衡量框的好壞用 <strong>IoU</strong>（交集 ÷ 聯集），它有兩個用途：<strong>NMS</strong> 用預測框之間的 IoU 去除重複框；<strong>評估</strong>用預測框與真實框的 IoU 判定 TP／FP／FN（沒有 TN）。調整信心分數門檻得到 PR 曲線，曲線下面積是 <strong>AP</strong>，各類平均是 <strong>mAP</strong>；COCO 的主要指標是 AP@[.5:.95]。</p>
+  <p>R-CNN 家族一路改進：<strong>R-CNN</strong>（Selective Search 約 2,000 個區域、每區各過一次 CNN、SVM 分類、框回歸，三段訓練，很慢）→ <strong>Fast R-CNN</strong>（整張圖只過一次 CNN、ROI Pooling 統一尺寸、softmax 與回歸一起訓練，但 Selective Search 成為瓶頸）→ <strong>Faster R-CNN</strong>（用 anchor ＋ RPN 取代 Selective Search，產生候選區域約 10 毫秒）。</p>
+
+  <h2 id="outline">2. 章節大綱</h2>
+
+  <h3>2.1 什麼是物件偵測</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：不只判斷整張影像是什麼，而是<strong>對影像中的每個物件分別</strong>找出位置並分類。</p>
+    <p><strong>✅ 效果</strong>：輸出每個物件的<strong>邊界框、類別標籤與信心分數</strong>；代價是問題更複雜，要同時做 Localization 和分類。</p>
+  </div>
+  <ul>
+    <li>到目前為止處理的都是<strong>影像分類</strong>：從整體上確定影像包含的內容</li>
+    <li>如果要對影像中的物件<strong>個別</strong>分類，就是物件偵測，它是更複雜的問題，要同時做兩件事：
+      <ul>
+        <li>確定感興趣的物體所在位置：<strong>定位（Localization）</strong></li>
+        <li>確定該區域內的物體是什麼：<strong>物件分類</strong></li>
+      </ul>
+    </li>
+    <li><strong>物件偵測器</strong>針對一個或多個類別訓練，對每個偵測到的物件輸出<strong>邊界框、類別標籤與信心分數</strong></li>
+    <li>深度學習方法分兩種：
+      <ul>
+        <li><strong>Two-Stage（兩階段）</strong>：先產生候選區域（region proposals），再對各區域分類與邊界框修正。例如 R-CNN、Fast R-CNN、Faster R-CNN</li>
+        <li><strong>One-Stage（單階段，Single-Shot）</strong>：單次前向傳遞直接預測邊界框與類別，速度較快。例如 SSD、YOLO、RetinaNet、EfficientDet</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h3>2.2 Classification vs Detection vs Segmentation</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：分清楚三種任務的輸出差異。</p>
+    <p><strong>✅ 效果</strong>：分類 → 整張一個標籤；偵測 → 每個物件一個框；分割 → <strong>每個像素</strong>一個類別（像素級分類，見 <a href="c7.html">C7</a>）。</p>
+  </div>
+  <ul>
+    <li><strong>Object Segmentation</strong>：類似物件偵測，但使用不同的演算法；分割是不同物件類別的<strong>像素級分類</strong></li>
+    <li>講義圖：同一張有貓狗的照片，分類只輸出「CAT」；偵測框出每隻動物；分割把每隻動物的輪廓塗色</li>
+    <li>物件偵測應用 <span class="tag add">補充</span>：自駕車的行人與車輛偵測、監視器人流計數、零售貨架盤點、醫學影像病灶標示、工廠瑕疵檢測</li>
+  </ul>
+
+  <h3>2.3 IoU：衡量兩個框的重疊程度</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：評價一個預測框好不好；只看「覆蓋了真實框幾成」會被大框騙。</p>
+    <p><strong>✅ 效果</strong>：IoU <strong>考慮重疊部分與邊界框大小的比率</strong>，<strong>IoU 越高，邊界框越好</strong>；用於 NMS 和評估。</p>
+  </div>
+  <ul>
+    <li>講義例子：綠框是真實答案，紅框是偵測器的提案
+      <ul>
+        <li>紅框幾乎覆蓋了 90% 的真實框，但這是好的衡量標準嗎？</li>
+        <li>另一個很大的紅框<strong>也覆蓋了綠框的 90%</strong>，用覆蓋率分不出兩者</li>
+        <li>解法：Intersection over Union（IoU）<span class="tag chk">待確認</span>講義此頁寫成「Intersection per Union」，標準名稱是 Intersection over Union，下一頁也用 over</li>
+      </ul>
+    </li>
+    <li>IoU 在物件偵測中有兩個主要用途：
+      <ul>
+        <li><strong>NMS</strong>：比較<strong>預測框與預測框</strong>，去除重複的框（2.4）</li>
+        <li><strong>評估</strong>：比較<strong>預測框與真實框</strong>，判定預測是否正確（2.5）</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：IoU</h4>
+  $$\text{IoU}(A,B)=\frac{|A\cap B|}{|A\cup B|}=\frac{|A\cap B|}{|A|+|B|-|A\cap B|}$$
+  <ul>
+    <li>框用左上角與右下角表示 \((x_1,y_1,x_2,y_2)\) <span class="tag add">補充</span></li>
+    <li>交集寬 \(=\max(0,\ \min(x_2^A,x_2^B)-\max(x_1^A,x_1^B))\)，高同理；兩框不重疊時交集為 0</li>
+    <li>聯集不能直接把兩個面積相加，要扣掉重複算的交集</li>
+    <li>範圍 0～1：完全不重疊 0，完全重合 1</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用一個 0～1 的數字表示兩個框重疊得多好，同時懲罰「偏掉」和「太大」。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>2.4 NMS：預測框之間 IoU 超過門檻就刪掉。</li>
+      <li>2.5 評估：IoU ≥ 0.5 才算 TP；COCO 的 AP@[.5:.95] 換不同 IoU 門檻。</li>
+      <li>R-CNN 用它挑正負樣本（2.8）；C6-2 YOLO 的 confidence 目標、SSD 的正樣本、C7 分割的 IoU／mIoU 都會再用到。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：真實框 G = (50, 50, 150, 150)，預測框 P = (70, 60, 170, 160) <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>兩個框的面積</strong>：G 是 \(100\times100=10{,}000\)；P 是 \((170-70)\times(160-60)=10{,}000\)。</li>
+      <li><strong>交集的寬</strong>：\(\min(150,170)-\max(50,70)=150-70=80\)。
+        <span class="why">交集的左邊界取兩個左邊界中較右的，右邊界取兩個右邊界中較左的。</span></li>
+      <li><strong>交集的高</strong>：\(\min(150,160)-\max(50,60)=150-60=90\)；交集面積 \(80\times90=7{,}200\)。</li>
+      <li><strong>聯集</strong>：\(10{,}000+10{,}000-7{,}200=12{,}800\)。
+        <span class="why">直接相加會把交集算兩次，所以要扣一次。</span></li>
+      <li><strong>IoU</strong>：\(7{,}200\div12{,}800=0.5625\)。大於 0.5，評估時算「框對了」。</li>
+      <li><strong>對照講義的兩個紅框</strong>：90×100 在框內 → \(9{,}000\div10{,}000=0.9\)；300×300 的大框也蓋住 9,000 → \(9{,}000\div(10{,}000+90{,}000-9{,}000)=9{,}000\div91{,}000\approx0.099\)。覆蓋率都是 90%，IoU 差了 9 倍。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-iou">
+    <p class="w-title">IoU：拖拉預測框看數字怎麼變</p>
+    <p class="w-desc"><span class="tag add">補充</span>綠框是真實框 (50, 50, 150, 150)。預設紅框 (70, 60, 170, 160)，IoU 應為 <strong>0.5625</strong>。按「講義：框內 90%」與「講義：大框 90%」比較兩個覆蓋率都是 90% 的紅框（IoU 0.9 vs 0.099）。</p>
+    <div class="controls">
+      <button class="btn" type="button" data-iou="70,60,100,100">預設（0.5625）</button>
+      <button class="btn" type="button" data-iou="50,50,90,100">講義：框內 90%</button>
+      <button class="btn" type="button" data-iou="60,50,300,300">講義：大框 90%</button>
+      <button class="btn" type="button" data-iou="200,200,60,60">不重疊</button>
+    </div>
+    <div class="controls">
+      <label>x₁ <input type="range" id="iou-x" min="0" max="300" step="5" value="70"> <span class="val" data-for="iou-x"></span></label>
+      <label>y₁ <input type="range" id="iou-y" min="0" max="250" step="5" value="60"> <span class="val" data-for="iou-y"></span></label>
+      <label>寬 <input type="range" id="iou-w" min="10" max="300" step="5" value="100"> <span class="val" data-for="iou-w"></span></label>
+      <label>高 <input type="range" id="iou-h" min="10" max="300" step="5" value="100"> <span class="val" data-for="iou-h"></span></label>
+    </div>
+    <div id="iou-svg"></div>
+    <div class="readout" id="iou-out"></div>
+  </div>
+
+  <h3>2.4 Non-Maximum Suppression（NMS）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：模型常對同一個物件輸出多個重疊的框，NMS 用來<strong>去除重複</strong>。</p>
+    <p><strong>✅ 效果</strong>：<strong>每個物件只保留一個框</strong>（信心最高的）；門檻設太低會把靠很近的不同物體也刪掉，太高則留下重複框 <span class="tag add">補充</span>。</p>
+  </div>
+  <ul>
+    <li>去除重複偵測，每個物件只保留一個框（<strong>每個類別分開進行</strong>）</li>
+    <li>步驟 1：將模型輸出的所有預測框放入候選清單</li>
+    <li>步驟 2：選出<strong>信心分數最高</strong>的框，移到保留清單</li>
+    <li>步驟 3：計算候選清單中其餘框與這個框的 IoU</li>
+    <li>步驟 4：IoU <strong>超過門檻（常用約 0.5）</strong>的框視為重複，從候選清單移除</li>
+    <li>步驟 5：重複步驟 2 到 4，直到候選清單清空</li>
+    <li>注意：這裡的 IoU 是<strong>預測框之間</strong>的比較，<strong>不需要真實框</strong></li>
+  </ul>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：5 個「蘋果」框，IoU 門檻 0.5 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>候選清單</strong>（依分數排序）：A 0.95、B 0.85、C 0.80、D 0.70、E 0.60。</li>
+      <li><strong>第 1 輪</strong>：最高的是 A → 保留。算其他框和 A 的 IoU：B 0.747、C 0、D 0、E 0.143。
+        <span class="why">B 的 0.747 &gt; 0.5 → 和 A 是同一顆，刪掉。E 只有 0.143，可能是另一顆，留在候選清單。</span></li>
+      <li><strong>第 2 輪</strong>：候選剩 C、D、E，最高的是 C → 保留。D 和 C 的 IoU 0.653 &gt; 0.5 → 刪掉；E 和 C 的 IoU 0 → 留著。</li>
+      <li><strong>第 3 輪</strong>：只剩 E → 保留，候選清單清空。</li>
+      <li><strong>結果</strong>：保留 A、C、E。若門檻改成 0.7，D（0.653）不會被刪，會留下 A、C、D、E 四個框；門檻 0.8 時 B 也留下來，五個全保留。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-nms">
+    <p class="w-title">NMS 逐步執行</p>
+    <p class="w-desc"><span class="tag add">補充</span>按「下一步」一次執行一輪：挑最高分 → 算 IoU → 刪除超過門檻的框。門檻 0.5 時應保留 <strong>A、C、E</strong>；改成 0.7 會保留 A、C、D、E。</p>
+    <div class="controls">
+      <label>IoU 門檻 <input type="range" id="nms-t" min="0.1" max="0.9" step="0.05" value="0.5"> <span class="val" data-for="nms-t"></span></label>
+      <button class="btn" type="button" id="nms-step">下一步</button>
+      <button class="btn" type="button" id="nms-all">全部執行</button>
+      <button class="btn" type="button" id="nms-reset">重來</button>
+    </div>
+    <div id="nms-svg"></div>
+    <div class="readout" id="nms-out"></div>
+  </div>
+
+  <h3>2.5 評估物件偵測器：用 IoU 判定 TP／FP／FN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：NMS 輸出最終預測框後，判斷模型<strong>表現得好不好</strong>。</p>
+    <p><strong>✅ 效果</strong>：把每個預測框判成 TP 或 FP、把漏掉的真實框算成 FN，才能算 Precision、Recall；物件偵測<strong>沒有 TN</strong>。</p>
+  </div>
+  <ul>
+    <li><strong>每個類別分開計算</strong>，預測框依<strong>信心分數由高到低</strong>逐一配對
+      <ul>
+        <li><strong>TP</strong>：與同類別真實框的 IoU ≥ 門檻（常用 0.5），且該真實框<strong>尚未被配對</strong></li>
+        <li><strong>FP</strong>：IoU 未達門檻、<strong>重複框到同一物件</strong>，或類別錯誤</li>
+        <li><strong>FN</strong>：沒有被任何預測框配對到的真實框</li>
+      </ul>
+    </li>
+    <li>Note：物件偵測中<strong>沒有 TN</strong>，因為影像中「沒有物件、也沒被框」的區域無限多，無法計數</li>
+  </ul>
+
+  <div class="table-wrap">
+    <table>
+      <tr><th>預測</th><th>Confidence</th><th>與 A 的 IoU</th><th>與 B 的 IoU</th><th>判定</th></tr>
+      <tr><td>P1</td><td>0.95</td><td>0.80</td><td>0.05</td><td>TP</td></tr>
+      <tr><td>P2</td><td>0.85</td><td>0.70</td><td>0.10</td><td>FP（A 已被配對）</td></tr>
+      <tr><td>P3</td><td>0.60</td><td>0.00</td><td>0.40</td><td>FP（未達門檻）</td></tr>
+    </table>
+  </div>
+  <p>講義例：影像中有兩隻狗（真實框 A、B），P1～P3 皆為狗的預測框，IoU 門檻 = 0.5。結果：B 未被配對 → FN。<strong>TP = 1、FP = 2、FN = 1</strong>。</p>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的兩隻狗例子（IoU 門檻 0.5）</p>
+    <ol>
+      <li><strong>排序</strong>：依信心分數 P1（0.95）→ P2（0.85）→ P3（0.60）。
+        <span class="why">先讓最有把握的框挑真實框，重複框才會被判成 FP，而不是把好框擠掉。</span></li>
+      <li><strong>P1</strong>：和 A 的 IoU 0.80 最大且 ≥ 0.5，A 還沒被配 → <strong>TP</strong>，A 標記為已配對。</li>
+      <li><strong>P2</strong>：和 A 的 IoU 0.70 ≥ 0.5，但 A 已被 P1 配走 → 重複框，<strong>FP</strong>。
+        <span class="why">一個真實物件只能配一個預測，多出來的就是重複偵測。</span></li>
+      <li><strong>P3</strong>：和 B 的 IoU 0.40 &lt; 0.5 → <strong>FP</strong>（框到了 B 附近但不夠準）。</li>
+      <li><strong>FN</strong>：B 沒被任何預測配到 → FN = 1。統計：TP = 1、FP = 2、FN = 1。</li>
+      <li><strong>指標</strong> <span class="tag add">補充</span>：Precision = 1 ÷ (1 + 2) ≈ 0.333；Recall = 1 ÷ (1 + 1) = 0.5。若把 IoU 門檻降到 0.4，P3 變成 TP：TP 2、FP 1、FN 0。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-match">
+    <p class="w-title">預測框配對：TP／FP／FN</p>
+    <p class="w-desc">講義的 P1～P3 數字。拉動 IoU 門檻看判定怎麼變；預設 0.5 應得到 <strong>TP 1、FP 2、FN 1</strong>。</p>
+    <div class="controls">
+      <label>IoU 門檻 <input type="range" id="mt-t" min="0.05" max="0.95" step="0.05" value="0.5"> <span class="val" data-for="mt-t"></span></label>
+    </div>
+    <div class="table-wrap" id="mt-table"></div>
+    <div class="readout" id="mt-out"></div>
+  </div>
+
+  <h3>2.6 Precision、Recall 與信心分數門檻</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：用 Precision 看「框得準不準」、Recall 看「找得齊不齊」。</p>
+    <p><strong>✅ 效果</strong>：調整<strong>信心分數門檻</strong>可以在兩者之間取捨：門檻低 → Recall ↑、Precision ↓；記錄每組數字就得到 <strong>PR 曲線</strong>。</p>
+  </div>
+  <ul>
+    <li><strong>Precision = TP ÷ (TP + FP)</strong>：模型說是狗的框裡，有多少真的是狗</li>
+    <li><strong>Recall = TP ÷ (TP + FN)</strong>：所有真正的狗裡，有多少被找到</li>
+    <li><strong>模型一：找得齊，但會亂框（Precision 偏低）</strong>：框了 3 次，其中貓被誤判（FP），Precision = 2/3；但所有狗都有找到，Recall = 2/2 = 1</li>
+    <li><strong>模型二：框得準，但會漏掉（Recall 偏低）</strong>：3 隻狗中漏掉了中間那隻（FN），Recall = 2/3；但框出來的都正確，Precision = 2/2 = 1</li>
+    <li>調整<strong>信心分數門檻（Confidence Threshold）</strong>：
+      <ul>
+        <li>信心分數門檻決定哪些邊界框會被輸出</li>
+        <li>降低門檻後，原本漏掉的中間那隻也被偵測到，Recall 提高</li>
+        <li>但門檻太低也可能產生更多錯誤的框，Precision 下降</li>
+        <li>逐步調整門檻，記錄每一組 Precision 和 Recall，就能畫出 <strong>PR 曲線</strong></li>
+      </ul>
+    </li>
+    <li><span class="tag add">補充</span>注意兩種門檻別混：<strong>IoU 門檻</strong>決定「框得夠不夠準才算對」；<strong>信心分數門檻</strong>決定「模型多有把握才輸出這個框」</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Precision 與 Recall（偵測版）</h4>
+  $$\text{Precision}=\frac{TP}{TP+FP}=\frac{TP}{\text{預測框總數}},\qquad \text{Recall}=\frac{TP}{TP+FN}=\frac{TP}{\text{真實框總數}}$$
+  <ul>
+    <li>分母：Precision 是「模型輸出了幾個框」，Recall 是「圖上實際有幾個物件」 <span class="tag add">補充</span></li>
+    <li>和 <a href="c3.html">C3</a> 的公式相同，只是 TP／FP／FN 改用 IoU 配對來判定，而且沒有 TN（所以算不出 Accuracy）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把配對結果濃縮成兩個數字，分別回答「框得準不準」和「找得齊不齊」。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>不同信心門檻下的 (Recall, Precision) 畫成 PR 曲線，算出 AP、mAP（2.7）。</li>
+      <li>決定應用要偏哪邊：漏抓代價高（例如自駕車看行人）就要 Recall 高；誤報代價高就要 Precision 高。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的模型一與模型二</p>
+    <ol>
+      <li><strong>模型一</strong>：圖上 2 隻狗、1 隻貓，模型框了 3 個「狗」，其中 1 個是貓 → TP = 2、FP = 1、FN = 0。</li>
+      <li><strong>模型一的指標</strong>：Precision = 2 ÷ (2 + 1) = 2/3 ≈ 0.667；Recall = 2 ÷ (2 + 0) = 1。
+        <span class="why">找得齊（沒漏），但會亂框（把貓當狗）。</span></li>
+      <li><strong>模型二</strong>：圖上 3 隻狗，模型只框了 2 個，都正確 → TP = 2、FP = 0、FN = 1。</li>
+      <li><strong>模型二的指標</strong>：Recall = 2 ÷ (2 + 1) = 2/3；Precision = 2 ÷ (2 + 0) = 1。
+        <span class="why">框得準（沒亂框），但漏掉中間那隻。</span></li>
+      <li><strong>調低模型二的信心門檻</strong>：中間那隻被找回來，TP = 3、FN = 0，Recall 變 1；若同時多出一個錯框，FP = 1，Precision 降為 3/4。</li>
+    </ol>
+  </div>
+
+  <h3>2.7 Mean Average Precision（mAP）與 COCO</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：用一個數字比較不同偵測模型，不受某一個門檻的選擇影響。</p>
+    <p><strong>✅ 效果</strong>：<strong>mAP 是比較物件偵測模型最常用的標準指標</strong>；AP 是 PR 曲線下面積，會隨 IoU 門檻改變。</p>
+  </div>
+  <ul>
+    <li><strong>Average Precision（AP）</strong>：<strong>precision-recall 曲線下的面積</strong>（會隨 IoU threshold 而改變）</li>
+    <li><strong>Mean Average Precision（mAP）</strong>：所有這些 AP 的平均值（各類別）</li>
+    <li><strong>AP@0.5</strong>：IoU 門檻設為 0.5 時算出的 AP</li>
+    <li><strong>COCO Dataset（Common Objects in Context）</strong>：
+      <ul>
+        <li>由 Microsoft 於 2014 年發布，是物件偵測最常用的基準資料集</li>
+        <li>約 33 萬張影像，80 個物件類別，超過 150 萬個標註物件</li>
+        <li>提供物件偵測、實例分割、關鍵點偵測、影像描述等多種標註</li>
+        <li>主要評估指標為 <strong>AP@[.5:.95]</strong>，另外也報告 AP@0.5、AP@0.75，以及小、中、大物件的 AP</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：AP 與 mAP <span class="tag add">補充</span></h4>
+  $$\text{AP}=\sum_{n}(R_n-R_{n-1})\,P_{\text{interp}}(R_n),\qquad P_{\text{interp}}(R)=\max_{\tilde R\ge R}P(\tilde R)$$
+  $$\text{mAP}=\frac{1}{C}\sum_{c=1}^{C}\text{AP}_c,\qquad \text{AP@[.5:.95]}=\frac{1}{10}\sum_{t\in\{0.5,0.55,\dots,0.95\}}\text{AP@}t$$
+  <ul>
+    <li>\(P_{\text{interp}}\)：把 PR 曲線「往右看取最大值」補平，曲線變成階梯，面積比較好算（COCO、VOC 2010 之後的做法）</li>
+    <li>\(R_n\)：每次 Recall 上升的位置；\(C\)：類別數</li>
+    <li>講義只寫「曲線下面積」，計算細節各資料集不完全相同，考試以概念為主</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把整條 PR 曲線壓成一個數字（AP），再把各類別平均（mAP）。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>C6-2 比較 YOLO、SSD、EfficientDet、DETR 的效能時，縱軸都是 COCO AP／mAP。</li>
+      <li>C7 實例分割（Mask R-CNN）也用 AP／mAP 評估。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：5 個真實物件、8 個預測框（依信心排序：對 對 錯 對 錯 對 錯 錯） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>累計 TP、FP</strong>：第 1 個框 TP 1/FP 0 → P = 1、R = 1/5 = 0.2；第 2 個 TP 2 → P = 1、R = 0.4。
+        <span class="why">「門檻設在第 n 個框」等於只輸出前 n 個框，所以 PR 曲線上的點就是逐個累計。</span></li>
+      <li><strong>繼續</strong>：第 3 個錯 → P = 2/3 ≈ 0.667、R = 0.4；第 4 個對 → P = 3/4 = 0.75、R = 0.6；第 5 個錯 → P = 0.6、R = 0.6；第 6 個對 → P = 4/6 ≈ 0.667、R = 0.8；第 7、8 個錯 → P 0.571、0.5，R 停在 0.8。</li>
+      <li><strong>補平（interpolation）</strong>：R 在 0～0.4 這段，右邊最大的 P 是 1；0.4～0.6 這段右邊最大是 0.75；0.6～0.8 這段是 0.667。
+        <span class="why">R = 0.6 時有兩個 P（0.75、0.6），補平取右邊所有點的最大值 0.75。</span></li>
+      <li><strong>面積</strong>：\(0.4\times1+0.2\times0.75+0.2\times0.667=0.4+0.15+0.133\approx0.683\)。</li>
+      <li><strong>為什麼到不了 1</strong>：有 1 個真實物件一直沒被找到，Recall 最高只有 0.8，0.8～1 這段面積是 0。</li>
+      <li><strong>mAP</strong>：若另一類（例如葉子）AP = 0.80，mAP = (0.683 + 0.80) ÷ 2 ≈ 0.742。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-pr">
+    <p class="w-title">PR 曲線與 AP</p>
+    <p class="w-desc"><span class="tag add">補充</span>5 個真實物件、8 個預測框。拉動信心門檻，只輸出分數 ≥ 門檻的框，看 PR 曲線上的點怎麼移動；點選表格的「對／錯」可以改判定。預設 AP 應為 <strong>0.683</strong>。</p>
+    <div class="controls">
+      <label>信心門檻 <input type="range" id="pr-c" min="0.35" max="1" step="0.05" value="0.65"> <span class="val" data-for="pr-c"></span></label>
+      <button class="btn" type="button" id="pr-reset">還原預設</button>
+    </div>
+    <div class="canvas-wrap"><canvas id="pr-canvas"></canvas></div>
+    <div class="table-wrap" id="pr-table"></div>
+    <div class="readout" id="pr-out"></div>
+  </div>
+
+  <h3>2.8 R-CNN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：最早的深度學習物件偵測器之一：先找候選區域，再用 CNN 提取特徵來分類。</p>
+    <p><strong>✅ 效果</strong>：在 PASCAL VOC 表現很好；但<strong>速度慢、訓練分三段、佔儲存空間</strong>，Selective Search 是瓶頸。</p>
+  </div>
+  <ul>
+    <li><strong>Regions with CNNs</strong>，<strong>不是</strong> Recurrent Neural Networks（RNNs）！</li>
+    <li>R-CNN 是最早的基於深度學習的物件偵測器之一，在 PASCAL VOC 比賽（類似 COCO 的 benchmark）中表現很好</li>
+    <li><strong>R-CNN 流程</strong>：
+      <ol>
+        <li><strong>候選區域生成</strong>：一張圖像生成約 <strong>2k 個</strong>候選區域（採用 Selective Search）</li>
+        <li><strong>特徵提取</strong>：對每個候選區域，使用深度卷積網路提取特徵（CNN）</li>
+        <li><strong>類別判斷</strong>：特徵送入<strong>每一類的 SVM</strong> 分類器，判別是否屬於該類</li>
+        <li><strong>位置精修</strong>：使用<strong>回歸器</strong>精細修正候選框位置</li>
+      </ol>
+    </li>
+  </ul>
+
+  <h4>Selective Search</h4>
+  <ul>
+    <li>一種取得 Region Proposals 的<strong>傳統方法，不需要訓練</strong>
+      <ol>
+        <li>初始分割：依像素相似度，將影像切成大量小區塊</li>
+        <li>計算相鄰區塊之間的相似度（顏色、紋理、大小、形狀吻合度）</li>
+        <li>合併最相似的兩個區塊</li>
+        <li>重複步驟 2、3，直到整張影像合併成一個區域</li>
+        <li>過程中出現過的每個區塊，都用邊界框框起來，成為候選區域</li>
+        <li>缺點：速度慢（每張影像約需 2 秒），後來被 Faster R-CNN 的 RPN 取代</li>
+      </ol>
+    </li>
+    <li><span class="tag add">補充</span>為什麼要從小到大一路合併：物體大小不一，小區塊合併過程中自然產生各種大小的框，大物體、小物體都有機會被框到</li>
+  </ul>
+
+  <h4>特徵提取</h4>
+  <ul>
+    <li>每個候選區域縮放為固定尺寸（<strong>227 × 227</strong>）後送入 CNN</li>
+    <li>CNN 先在 ImageNet 上預訓練，再以候選區域做 <strong>N + 1 類</strong>分類微調（N 個物件類別加上背景，與真實框 IoU ≥ 0.5 視為該類別）（遷移學習，見 <a href="c5.html">C5</a>）</li>
+    <li>推論時 CNN 只負責提取特徵，每個區域輸出一個 <strong>4096 維</strong>的特徵向量</li>
+  </ul>
+
+  <h4>類別判斷：為什麼用 SVM</h4>
+  <ul>
+    <li>將 CNN 提取的特徵送入每個類別各自的 SVM，判斷是否屬於該類</li>
+    <li>為什麼不直接用 CNN 分類？
+      <ul>
+        <li>微調 CNN 時，IoU ≥ 0.5 的區域都算正樣本，包含許多定位不準的框</li>
+        <li>SVM 只以真實框為正樣本，<strong>對定位要求更嚴格</strong>，效果較好</li>
+      </ul>
+    </li>
+    <li>後來的 Fast R-CNN 改善訓練方式後，已不再需要 SVM</li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>CNN 微調</th><th>SVM 訓練</th></tr>
+      <tr><th>正樣本</th><td>與真實框 IoU ≥ 0.5 的候選區域</td><td>只用真實框</td></tr>
+      <tr><th>負樣本</th><td>其餘候選區域（背景）</td><td>與真實框 IoU &lt; 0.3 的候選區域</td></tr>
+      <tr><th>對定位的要求</th><td>寬鬆</td><td>嚴格</td></tr>
+    </table>
+  </div>
+
+  <h4>位置精修（Bounding-Box Regression）</h4>
+  <ul>
+    <li>SVM 分類後，再用回歸器微調候選框的位置，讓框更貼近物件</li>
+    <li><strong>每個類別各自訓練一個線性回歸器</strong>，輸入是 CNN 提取的特徵</li>
+    <li>預測<strong>四個轉換參數</strong>：兩個控制中心點的平移，兩個控制寬高的縮放</li>
+    <li>為什麼不直接預測新座標？
+      <ul>
+        <li>CNN 只看得到框內的內容，不知道框在整張影像中的位置</li>
+        <li>因此改為預測「框該怎麼調整」，再套用到候選框的原始座標上（由 Selective Search 產生）</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：邊界框回歸的四個轉換參數 <span class="tag add">補充</span></h4>
+  <p>講義只說「兩個平移、兩個縮放」，下面是 R-CNN 論文的定義。候選框 \(P=(P_x,P_y,P_w,P_h)\)（中心、寬、高），真實框 \(G\)：</p>
+  $$t_x=\frac{G_x-P_x}{P_w},\quad t_y=\frac{G_y-P_y}{P_h},\quad t_w=\ln\frac{G_w}{P_w},\quad t_h=\ln\frac{G_h}{P_h}$$
+  <p>推論時反過來套用：\(\hat G_x=P_w t_x+P_x\)、\(\hat G_y=P_h t_y+P_y\)、\(\hat G_w=P_w e^{t_w}\)、\(\hat G_h=P_h e^{t_h}\)。</p>
+  <ul>
+    <li>平移除以框的寬高：大框、小框移動「相同比例」時，目標值一樣，和框的大小無關</li>
+    <li>縮放取 \(\ln\)：保證還原的寬高 \(P_w e^{t_w}\) 一定是正數；放大 2 倍和縮小一半是 \(\pm\ln2\)，對稱</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：讓回歸器學「框該怎麼調」，而不是「框在哪裡」，因為 CNN 看不到框在全圖的位置。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>Faster R-CNN 的 RPN 位移分支（每個 anchor 4 個值）就是同一套參數（2.10）。</li>
+      <li>C6-2 SSD 預測相對於 default box 的偏移 (dx, dy, dw, dh)、YOLOv3 相對於 anchor 的調整，都是這個想法。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：候選框中心 (100, 100)、寬 50、高 80；真實框中心 (110, 90)、寬 60、高 100 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>中心 x 要右移 10</strong>：\(t_x=(110-100)\div50=0.2\)。
+        <span class="why">移動量以「幾個框寬」表示：右移 0.2 個框寬。</span></li>
+      <li><strong>中心 y 要上移 10</strong>：\(t_y=(90-100)\div80=-0.125\)。</li>
+      <li><strong>寬放大 1.2 倍</strong>：\(t_w=\ln(60\div50)=\ln1.2\approx0.182\)。</li>
+      <li><strong>高放大 1.25 倍</strong>：\(t_h=\ln(100\div80)=\ln1.25\approx0.223\)。</li>
+      <li><strong>還原驗算</strong>：\(50\times0.2+100=110\)；\(80\times(-0.125)+100=90\)；\(50\times e^{0.182}=50\times1.2=60\)；\(80\times e^{0.223}=80\times1.25=100\)。回到真實框。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-reg">
+    <p class="w-title">邊界框回歸：候選框 → 調整參數 → 修正後的框</p>
+    <p class="w-desc"><span class="tag add">補充</span>藍色虛線是候選框 P，綠色是真實框 G。改 G 的數字，看回歸器的四個目標值；預設應得 \(t_x=0.2\)、\(t_y=-0.125\)、\(t_w\approx0.182\)、\(t_h\approx0.223\)。</p>
+    <div class="controls">
+      <label>G 中心 x <input type="range" id="rg-x" min="60" max="140" step="1" value="110"> <span class="val" data-for="rg-x"></span></label>
+      <label>G 中心 y <input type="range" id="rg-y" min="60" max="140" step="1" value="90"> <span class="val" data-for="rg-y"></span></label>
+      <label>G 寬 <input type="range" id="rg-w" min="20" max="120" step="1" value="60"> <span class="val" data-for="rg-w"></span></label>
+      <label>G 高 <input type="range" id="rg-h" min="20" max="140" step="1" value="100"> <span class="val" data-for="rg-h"></span></label>
+    </div>
+    <div id="rg-svg"></div>
+    <div class="readout" id="rg-out"></div>
+  </div>
+
+  <h4>R-CNN 的缺點</h4>
+  <ul>
+    <li><strong>速度慢</strong>：每張影像約 2000 個候選區域，<strong>各自送進 CNN 計算一次</strong>，大量重複運算</li>
+    <li><strong>訓練流程繁瑣</strong>：CNN 微調、SVM、邊界框回歸器分成<strong>三個階段各自訓練</strong>，無法一起最佳化</li>
+    <li><strong>佔用大量儲存空間</strong>：訓練 SVM 和回歸器前，需先把所有候選區域的特徵存到硬碟</li>
+    <li><strong>候選區域生成是瓶頸</strong>：Selective Search 是傳統演算法，無法透過訓練改進，且速度慢</li>
+    <li><span class="tag add">補充</span>粗估：一張圖 2,000 次 CNN 前向傳遞；Fast R-CNN 只要 1 次 CNN ＋ 2,000 次很便宜的 ROI Pooling 與 FC</li>
+  </ul>
+
+  <h3>2.9 Fast R-CNN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：解決 R-CNN 每個區域各過一次 CNN、分三段訓練的問題。</p>
+    <p><strong>✅ 效果</strong>：訓練快約 <strong>10 倍</strong>、推論（不含候選區域）快 <strong>100 倍以上</strong>；但含 Selective Search 仍需 <strong>2.3 秒</strong>，候選區域成為新瓶頸。</p>
+  </div>
+  <ul>
+    <li>針對 R-CNN 的缺點，Fast R-CNN 做了三個主要改進：
+      <ul>
+        <li><strong>整張影像只過一次 CNN</strong>：先得到整張影像的特徵圖，再把候選區域（ROI, Region of Interest）的座標<strong>投影到特徵圖上</strong>，擷取對應的特徵（候選區域仍然使用 Selective Search 產生）</li>
+        <li><strong>ROI Pooling</strong>：把大小不一的 ROI 特徵統一成固定尺寸，才能送進全連接層</li>
+        <li><strong>分類與回歸一起訓練</strong>：拿掉 SVM，改用 softmax 分類，並與邊界框回歸同時訓練，不再需要分階段</li>
+      </ul>
+    </li>
+    <li><strong>ROI Pooling Layer</strong>：ROI 可能是很多不同長寬構成的框，而 VGGNet 的 FC 層要以 7×7 的 feature map 為輸入
+      <ul>
+        <li>將 ROI 在特徵圖上的範圍切成 <strong>7 × 7 個格子，每個格子取最大值</strong>（max pooling）</li>
+        <li>不管 ROI 原本多大，輸出都是 7 × 7，因此可以<strong>直接沿用預訓練 VGG 的全連接層</strong></li>
+      </ul>
+    </li>
+    <li>Fast R-CNN Improvements：訓練時間縮短約 10 倍，推論速度（不含候選區域）提升超過 100 倍；但含候選區域時仍需 2.3 秒，Selective Search 成為新的瓶頸 → Faster R-CNN</li>
+    <li>SPP-Net 是介於兩者之間的方法</li>
+  </ul>
+
+  <h4 class="formula-head">公式：ROI 投影與 ROI Pooling 的切格 <span class="tag add">補充</span></h4>
+  <ul>
+    <li>投影：VGG16 的特徵圖是原圖的 1/16，ROI 座標 ÷ 16 後<strong>四捨五入</strong>成整數格（這個取整就是 <a href="c7.html">C7</a> RoIAlign 要解決的問題）</li>
+    <li>切格：ROI 在特徵圖上高 \(h\)、寬 \(w\)，輸出 \(H\times W\)；每格約 \(\frac{h}{H}\times\frac{w}{W}\)，除不盡時格子大小不一（這裡用「起點取 \(\lfloor ih/H\rfloor\)」的簡化切法）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把任意大小的 ROI 變成固定大小（例如 7×7），後面的全連接層才接得上。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>Faster R-CNN 的第二階段沿用 ROI Pooling（2.10）。</li>
+      <li>C7 Mask R-CNN 把它換成 RoIAlign，避免兩次四捨五入造成的位置偏移。</li>
+      <li>和 <a href="c2.html">C2</a> 的 max pooling 比較：C2 是固定「視窗大小」，ROI Pooling 是固定「輸出大小」。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：原圖 ROI (70, 42, 300, 198) → 特徵圖 → 2×2 輸出 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>投影到特徵圖</strong>：÷ 16 → (4.375, 2.625, 18.75, 12.375)。</li>
+      <li><strong>第 1 次四捨五入</strong>：→ (4, 3, 19, 12)，ROI 在特徵圖上寬 15、高 9。
+        <span class="why">特徵圖只有整數格，所以小數被捨掉，框的位置因此偏了一點點。</span></li>
+      <li><strong>切成 2×2</strong>：高 9 切成 \(\lfloor9/2\rfloor=4\) 和 5；寬 15 切成 7 和 8（第 2 次取整）。</li>
+      <li><strong>每格取最大值</strong>：4 個格子各取 1 個最大值 → 2×2 輸出。不論 ROI 是 15×9 還是 3×3，輸出都是 2×2（實際用 7×7）。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-roi">
+    <p class="w-title">ROI Pooling：任意大小 → 固定大小</p>
+    <p class="w-desc"><span class="tag add">補充</span>8×8 特徵圖，框起來的是 ROI。預設 ROI 高 5、寬 7，輸出 2×2：高切成 2 列＋3 列、寬切成 3 欄＋4 欄，每格取最大值。改 ROI 大小，輸出永遠是固定的 \(H\times W\)。</p>
+    <div class="controls">
+      <label>ROI 左 <input type="range" id="roi-x" min="0" max="7" step="1" value="0"> <span class="val" data-for="roi-x"></span></label>
+      <label>ROI 上 <input type="range" id="roi-y" min="0" max="7" step="1" value="3"> <span class="val" data-for="roi-y"></span></label>
+      <label>ROI 寬 <input type="range" id="roi-w" min="2" max="8" step="1" value="7"> <span class="val" data-for="roi-w"></span></label>
+      <label>ROI 高 <input type="range" id="roi-h" min="2" max="8" step="1" value="5"> <span class="val" data-for="roi-h"></span></label>
+      <label>輸出 <select id="roi-o"><option value="2" selected>2×2</option><option value="3">3×3</option></select></label>
+    </div>
+    <div class="mat-row" id="roi-mats"></div>
+    <div class="readout" id="roi-out"></div>
+  </div>
+
+  <h3>2.10 Faster R-CNN：Anchor 與 RPN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：用神經網路（RPN）<strong>取代 Selective Search</strong> 產生候選區域，消除 Fast R-CNN 的瓶頸。</p>
+    <p><strong>✅ 效果</strong>：RPN 和偵測網路<strong>共用卷積特徵圖</strong>，產生候選區域只需約 <strong>10 毫秒</strong>（Selective Search 約 2 秒），候選區域也能透過訓練改進。</p>
+  </div>
+  <ul>
+    <li>用神經網路（RPN）取代 Selective Search 產生候選區域</li>
+    <li>RPN 與偵測網路共用卷積層的特徵圖，產生候選區域只需約 10 毫秒（Selective Search 約需 2 秒）</li>
+    <li>兩個關鍵設計：<strong>Anchor Box</strong>、<strong>Region Proposal Network（RPN）</strong></li>
+  </ul>
+
+  <h4>Anchor</h4>
+  <ul>
+    <li>預先定義好<strong>不同大小、不同長寬比</strong>的邊界框，作為候選區域的「起點」</li>
+    <li>原文使用 <strong>3 種尺寸（128²、256²、512² 像素）× 3 種長寬比（1:1、1:2、2:1）</strong>，每個位置共 <strong>k = 9</strong> 個 anchor</li>
+    <li>特徵圖上的每個位置，都對應到原始影像中的一個中心點，在該點放上 9 個 anchor</li>
+    <li>以 VGG16 處理約 1000 × 600 的影像為例，特徵圖約 60 × 40，共約 \(60\times40\times9\approx20{,}000\) 個 anchor</li>
+    <li>RPN 會對每個 anchor 預測「是否有物件」以及四個調整參數，概念與 R-CNN 的位置精修相同</li>
+    <li>講義圖：三種顏色代表 3 種尺度，各配上三種長寬比，而得到 9 種 anchor</li>
+  </ul>
+
+  <h4>RPN</h4>
+  <ul>
+    <li>在特徵圖上用 <strong>3 × 3 的卷積滑動</strong>，每個位置接兩個分支：
+      <ul>
+        <li><strong>物件分支</strong>：每個 anchor 輸出 2 個分數（物件／背景），9 個 anchor 共 <strong>18</strong> 個</li>
+        <li><strong>位移分支</strong>：每個 anchor 輸出 4 個調整參數，9 個 anchor 共 <strong>36</strong> 個</li>
+      </ul>
+    </li>
+    <li>RPN <strong>只判斷「有沒有物件」，不判斷類別</strong></li>
+    <li>經過 NMS 篩選後，取分數最高的約 <strong>300 個框</strong>作為候選區域，送入後面的 Fast R-CNN 進行分類與位置精修</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Anchor 數量與 RPN 輸出</h4>
+  $$N_{\text{anchor}}=W_f\times H_f\times k,\qquad k=(\text{尺寸數})\times(\text{長寬比數})$$
+  $$\text{物件分支}=2k\ \text{個通道},\qquad \text{位移分支}=4k\ \text{個通道}$$
+  <ul>
+    <li>\(W_f\times H_f\)：特徵圖大小（VGG16 約原圖的 1/16）</li>
+    <li>Anchor 的寬高 <span class="tag add">補充</span>：面積 \(s^2\)、長寬比 \(r=h/w\) → \(w=s/\sqrt r\)、\(h=s\sqrt r\)。例如 128²、1:2 → 約 90.5 × 181</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出 RPN 要評估多少個 anchor、每個位置要輸出多少個數字。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>理解為什麼 RPN 後面要 NMS、只留約 300 個：2 萬個 anchor 大多是背景或重複。</li>
+      <li>C6-2 SSD 的 default box、YOLOv3 的 anchor 都是同樣的概念；YOLOv3 改用 k-means 從資料聚類出 anchor 尺寸。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：VGG16、輸入約 1000 × 600</p>
+    <ol>
+      <li><strong>特徵圖大小</strong>：VGG16 下採樣 16 倍 → 約 \(1000/16\times600/16\approx62.5\times37.5\)，講義取約 60 × 40。</li>
+      <li><strong>每個位置的 anchor 數</strong>：3 種尺寸 × 3 種長寬比 = \(k=9\)。</li>
+      <li><strong>總 anchor 數</strong>：\(60\times40\times9=21{,}600\approx20{,}000\)。</li>
+      <li><strong>物件分支</strong>：每個 anchor 2 個分數 → 每個位置 \(2\times9=18\) 個通道，整張特徵圖輸出 60×40×18。
+        <span class="why">2 個分數是「物件」和「背景」，經 softmax 變機率；不分貓狗，只分有沒有東西。</span></li>
+      <li><strong>位移分支</strong>：每個 anchor 4 個值 → \(4\times9=36\) 個通道，輸出 60×40×36。
+        <span class="why">4 個值就是 2.8 的 \(t_x,t_y,t_w,t_h\)，只是起點換成 anchor。</span></li>
+      <li><strong>篩選</strong>：21,600 個 anchor 修正後，依物件分數 NMS，留約 300 個交給 Fast R-CNN。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-anchor">
+    <p class="w-title">Anchor：一個位置 9 個框，整張圖約 2 萬個</p>
+    <p class="w-desc">講義設定：3 種尺寸（128、256、512）× 3 種長寬比（1:1、1:2、2:1）。點選尺寸、長寬比可以只看部分 anchor。預設特徵圖 60×40 應得 <strong>21,600</strong> 個 anchor、物件分支 18、位移分支 36。</p>
+    <div class="controls">
+      <span class="muted" style="font-size:.9rem">尺寸：</span>
+      <label><input type="checkbox" class="an-s" value="128" checked> 128²</label>
+      <label><input type="checkbox" class="an-s" value="256" checked> 256²</label>
+      <label><input type="checkbox" class="an-s" value="512" checked> 512²</label>
+      <span class="muted" style="font-size:.9rem">長寬比（w:h）：</span>
+      <label><input type="checkbox" class="an-r" value="1" checked> 1:1</label>
+      <label><input type="checkbox" class="an-r" value="2" checked> 1:2</label>
+      <label><input type="checkbox" class="an-r" value="0.5" checked> 2:1</label>
+    </div>
+    <div class="controls">
+      <label>特徵圖寬 <input type="number" id="an-fw" value="60" min="1" max="200"></label>
+      <label>特徵圖高 <input type="number" id="an-fh" value="40" min="1" max="200"></label>
+    </div>
+    <div id="an-svg"></div>
+    <div class="readout" id="an-out"></div>
+  </div>
+
+  <h2 id="glossary">3. 關鍵名詞表</h2>
+  <div class="table-wrap">
+    <table class="glossary">
+      <tr><th>名詞（中／英）</th><th>定義</th><th>一句話直覺解釋</th></tr>
+      <tr><td>物件偵測（Object Detection）</td><td>找出影像中每個物件的位置（框）與類別</td><td>不只說「有狗」，還要指出狗在哪</td></tr>
+      <tr><td>定位（Localization）</td><td>確定物體所在的位置</td><td>畫框</td></tr>
+      <tr><td>邊界框（Bounding Box）</td><td>框住物件的矩形，常用 (x₁, y₁, x₂, y₂) 或 (中心, 寬, 高)</td><td>物件的「外框」</td></tr>
+      <tr><td>信心分數（Confidence Score）</td><td>模型對這個偵測結果的把握程度</td><td>模型有幾成把握</td></tr>
+      <tr><td>候選區域（Region Proposal）</td><td>可能有物件的區域，兩階段偵測器先產生再分類</td><td>先圈出「值得看一下」的地方</td></tr>
+      <tr><td>兩階段／單階段（Two-Stage／One-Stage）</td><td>先提候選區域再分類／一次前向傳遞直接預測</td><td>先找再看／一眼看完</td></tr>
+      <tr><td>IoU（Intersection over Union）</td><td>兩框交集面積 ÷ 聯集面積</td><td>重疊得多好，0～1</td></tr>
+      <tr><td>NMS（Non-Maximum Suppression）</td><td>保留最高分的框，刪除和它 IoU 超過門檻的框，重複到清單空</td><td>同一個物體只留一個框</td></tr>
+      <tr><td>TP／FP／FN</td><td>配對成功的預測／錯誤或重複的預測／沒被找到的真實物件</td><td>對的框／多的框／漏的物件</td></tr>
+      <tr><td>信心分數門檻（Confidence Threshold）</td><td>分數低於門檻的框不輸出</td><td>多有把握才講出來</td></tr>
+      <tr><td>PR 曲線（Precision-Recall Curve）</td><td>改變信心門檻得到的 (Recall, Precision) 連線</td><td>準與齊的取捨圖</td></tr>
+      <tr><td>AP（Average Precision）</td><td>PR 曲線下的面積（隨 IoU 門檻改變）</td><td>一個類別的總分</td></tr>
+      <tr><td>mAP（mean Average Precision）</td><td>所有類別 AP 的平均</td><td>偵測模型的成績單</td></tr>
+      <tr><td>COCO（Common Objects in Context）</td><td>Microsoft 2014，約 33 萬張、80 類、150 萬個標註</td><td>偵測界的標準考卷</td></tr>
+      <tr><td>R-CNN（Regions with CNNs）</td><td>Selective Search ＋ 每區 CNN ＋ SVM ＋ 框回歸</td><td>每個候選區域都看一次</td></tr>
+      <tr><td>選擇性搜尋（Selective Search）</td><td>不需訓練，反覆合併相似區塊產生候選區域</td><td>把像的小塊拼成大塊，沿路都框起來</td></tr>
+      <tr><td>邊界框回歸（Bounding-Box Regression）</td><td>預測中心平移與寬高縮放四個參數，修正候選框</td><td>告訴框「往右挪一點、拉長一點」</td></tr>
+      <tr><td>ROI（Region of Interest）</td><td>候選區域投影到特徵圖上的範圍</td><td>特徵圖上要看的那一塊</td></tr>
+      <tr><td>ROI Pooling</td><td>把 ROI 切成固定格數（如 7×7），每格取最大值</td><td>不管多大都壓成同一個尺寸</td></tr>
+      <tr><td>Anchor</td><td>預先定義的不同大小、長寬比的框，當候選區域的起點</td><td>先擺好一排模板框</td></tr>
+      <tr><td>RPN（Region Proposal Network）</td><td>在特徵圖上用 3×3 卷積滑動，對每個 anchor 輸出物件分數與調整量</td><td>用神經網路找候選區域</td></tr>
+    </table>
+  </div>
+
+  <h2 id="compare">4. 方法比較</h2>
+  <h3>4.1 R-CNN → Fast R-CNN → Faster R-CNN</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>R-CNN</th><th>Fast R-CNN</th><th>Faster R-CNN</th></tr>
+      <tr><th>候選區域</th><td>Selective Search（約 2k 個，約 2 秒）</td><td>Selective Search</td><td><strong>RPN</strong> ＋ anchor（約 10 毫秒，取約 300 個）</td></tr>
+      <tr><th>CNN 計算</th><td>每個區域各一次</td><td>整張圖一次，ROI 投影到特徵圖</td><td>整張圖一次，RPN 與偵測網路共用特徵</td></tr>
+      <tr><th>統一尺寸</th><td>區域縮放成 227×227</td><td>ROI Pooling（7×7）</td><td>ROI Pooling</td></tr>
+      <tr><th>分類</th><td>每類一個 SVM</td><td>softmax</td><td>softmax</td></tr>
+      <tr><th>框回歸</th><td>每類一個線性回歸器</td><td>和分類一起訓練</td><td>RPN 一次 ＋ 偵測頭一次</td></tr>
+      <tr><th>訓練</th><td>三階段各自訓練，特徵要存硬碟</td><td>分類與回歸一起訓練</td><td>整個網路（含 RPN）可一起訓練</td></tr>
+      <tr><th>瓶頸</th><td>2,000 次 CNN</td><td>Selective Search（含它約 2.3 秒）</td><td>—（約 7 FPS，見 C6-2）</td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 IoU 的兩個用途</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>NMS</th><th>評估</th></tr>
+      <tr><th>比較誰</th><td>預測框 vs 預測框</td><td>預測框 vs 真實框</td></tr>
+      <tr><th>需不需要真實框</th><td>不需要</td><td>需要</td></tr>
+      <tr><th>IoU 高代表</th><td>重複 → 刪掉</td><td>框得準 → TP</td></tr>
+      <tr><th>什麼時候用</th><td>推論時，輸出前</td><td>測試時，算指標</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 分類評估 vs 偵測評估 <span class="tag add">補充</span></h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>影像分類（C3）</th><th>物件偵測（本章）</th></tr>
+      <tr><th>TP 怎麼判</th><td>預測類別 = 真實類別</td><td>同類別、IoU ≥ 門檻、真實框尚未配對</td></tr>
+      <tr><th>TN</th><td>有</td><td>沒有（背景區域無限多）</td></tr>
+      <tr><th>常用總指標</th><td>Accuracy、F1</td><td>AP、mAP</td></tr>
+      <tr><th>門檻</th><td>分類機率門檻</td><td>信心分數門檻 ＋ IoU 門檻</td></tr>
+    </table>
+  </div>
+
+  <h2 id="figures">5. 圖表說明</h2>
+  <ul>
+    <li><strong>什麼是物件偵測圖</strong>：同一張街景，影像分類只說「有車」；物件偵測在每台車、每個人身上各畫一個框並標類別。</li>
+    <li><strong>Classification vs Detection vs Segmentation 圖</strong>：三格並排，分別是整張一個標籤、每個物件一個框、每個物件的像素輪廓。</li>
+    <li><strong>IoU 圖</strong>：綠框（真實）與紅框（預測），交集是兩框重疊的區域，聯集是兩框蓋到的全部區域；<a href="#w-iou">2.3 的元件</a>重現講義「兩個都覆蓋 90%」的例子。</li>
+    <li><strong>NMS 圖</strong>：一隻狗身上疊了好幾個框，NMS 後只剩分數最高的一個；<a href="#w-nms">2.4 的元件</a>可以逐步執行。</li>
+    <li><strong>模型一／模型二圖</strong>：模型一把貓也框成狗（Precision 2/3、Recall 1）；模型二漏掉中間那隻狗（Recall 2/3、Precision 1）。</li>
+    <li><strong>R-CNN 流程圖</strong>：輸入影像 → 擷取約 2k 個候選區域 → 每區縮放（warp）→ CNN → SVM 分類（aeroplane? person? tvmonitor?）。</li>
+    <li><strong>Selective Search 圖</strong>：從很碎的初始分割，一路合併到大區域，每一層出現的區塊都框起來。</li>
+    <li><strong>Fast R-CNN 結構圖</strong>：整張圖 → Conv 特徵圖 → ROI 投影 → ROI Pooling → FC → 兩個輸出（softmax 類別、bbox regressor）。</li>
+    <li><strong>Fast R-CNN Improvements 圖</strong>：R-CNN、SPP-Net、Fast R-CNN 的訓練時間與測試時間長條圖，Fast R-CNN 最短；含候選區域仍需 2.3 秒。<span class="tag chk">待確認</span>長條圖的確切數字是圖片，無法擷取。</li>
+    <li><strong>Anchor 圖</strong>：一個中心點上 9 個框，三種顏色代表 3 種尺度，各配三種長寬比；<a href="#w-anchor">2.10 的元件</a>重畫了這張圖。</li>
+    <li><strong>RPN 圖</strong>：特徵圖上的 3×3 滑動視窗 → 中間層 → cls layer（2k scores）與 reg layer（4k coordinates）。</li>
+  </ul>
+
+  <h2 id="traps">6. 常見觀念陷阱</h2>
+  <ul>
+    <li><strong>覆蓋率 ≠ IoU</strong>：大框也能蓋住 90% 的真實框，但 IoU 很低。</li>
+    <li><strong>NMS 不需要真實框</strong>：它比的是預測框之間的 IoU；評估才需要真實框。</li>
+    <li><strong>NMS 每個類別分開做</strong>：狗的框不會因為和貓的框重疊而被刪掉。</li>
+    <li><strong>重複框是 FP，不是 TP</strong>：同一個真實框只能配一個預測（分數最高的先配）。</li>
+    <li><strong>物件偵測沒有 TN</strong>，所以不用 Accuracy，改用 Precision、Recall、AP。</li>
+    <li><strong>兩種門檻別混</strong>：IoU 門檻判斷「框得對不對」；信心分數門檻判斷「要不要輸出」。降低信心門檻 → Recall ↑、Precision ↓。</li>
+    <li><strong>AP 是單一類別、mAP 是各類別平均</strong>；AP 會隨 IoU 門檻改變（AP@0.5 比 AP@0.75 寬鬆）。</li>
+    <li><strong>R-CNN 的 R 是 Region</strong>，不是 Recurrent。</li>
+    <li><strong>R-CNN 的 SVM 對定位更嚴格</strong>：正樣本只用真實框；CNN 微調時 IoU ≥ 0.5 就算正樣本。</li>
+    <li><strong>回歸器預測的是「調整量」</strong>，不是新座標。</li>
+    <li><strong>Fast R-CNN 仍用 Selective Search</strong>；換成 RPN 的是 Faster R-CNN。</li>
+    <li><strong>RPN 只判斷有沒有物件</strong>，類別由後面的 Fast R-CNN 判斷；物件分支是 2k（不是 C×k）。</li>
+    <li><strong>ROI Pooling 固定的是輸出大小</strong>（例如 7×7），不是視窗大小。</li>
+  </ul>
+
+  <h2 id="quiz">7. 自我測驗</h2>
+  <div class="quiz" data-answer="C">
+    <p class="q">1.（選擇）真實框 (0, 0, 10, 10)，預測框 (5, 0, 15, 10)。IoU 是多少？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 0.5</button><button data-opt="B">(B) 0.25</button>
+      <button data-opt="C">(C) 1/3</button><button data-opt="D">(D) 2/3</button>
+    </div>
+    <div class="explain" hidden><strong>(C)</strong>。交集 5×10 = 50；聯集 100 + 100 − 50 = 150；IoU = 50/150 = 1/3。(A) 是「覆蓋率」50/100，忘了用聯集。</div>
+  </div>
+  <div class="quiz" data-answer="B">
+    <p class="q">2.（選擇）關於 NMS，下列何者正確？</p>
+    <div class="opts">
+      <button data-opt="A">(A) NMS 比較預測框與真實框的 IoU</button><button data-opt="B">(B) NMS 每次保留信心分數最高的框，並刪除與它 IoU 超過門檻的框</button>
+      <button data-opt="C">(C) NMS 會同時比較不同類別的框</button><button data-opt="D">(D) NMS 的門檻越高，刪掉的框越多</button>
+    </div>
+    <div class="explain" hidden><strong>(B)</strong>。(A) NMS 不需要真實框；(C) 每個類別分開做；(D) 門檻越高，要重疊得更多才刪，刪掉的反而越少。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">3.（計算）影像中有 3 個真實物件。模型輸出 4 個框，依信心排序後配對結果為 TP、FP、TP、FP。求 Precision、Recall。</p>
+    <details class="answer"><summary>看解答</summary><div>TP = 2、FP = 2、FN = 3 − 2 = 1。Precision = 2/4 = 0.5；Recall = 2/3 ≈ 0.667。</div></details>
+  </div>
+  <div class="quiz" data-answer="D">
+    <p class="q">4.（選擇）為什麼物件偵測的評估不使用 TN？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 因為 TN 一定是 0</button><button data-opt="B">(B) 因為 NMS 會把 TN 刪掉</button>
+      <button data-opt="C">(C) 因為 IoU 無法計算 TN</button><button data-opt="D">(D) 因為「沒有物件、也沒被框」的區域無限多，無法計數</button>
+    </div>
+    <div class="explain" hidden><strong>(D)</strong>。所以偵測用 Precision、Recall、AP，不用 Accuracy。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">5.（簡答）R-CNN 有哪些缺點？Fast R-CNN 如何改善？</p>
+    <details class="answer"><summary>看解答</summary><div>R-CNN：約 2000 個候選區域各自過一次 CNN（慢）；CNN、SVM、回歸器三階段各自訓練；特徵要先存到硬碟；Selective Search 慢且無法訓練。Fast R-CNN：整張圖只過一次 CNN，把 ROI 投影到特徵圖；用 ROI Pooling 統一尺寸；拿掉 SVM，softmax 分類與框回歸一起訓練。但候選區域仍用 Selective Search，成為新瓶頸。</div></details>
+  </div>
+  <div class="quiz" data-answer="A">
+    <p class="q">6.（選擇）Faster R-CNN 的 RPN 每個位置有 9 個 anchor，物件分支與位移分支各輸出幾個通道？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 18、36</button><button data-opt="B">(B) 9、36</button>
+      <button data-opt="C">(C) 18、9</button><button data-opt="D">(D) 9×類別數、36</button>
+    </div>
+    <div class="explain" hidden><strong>(A)</strong>。每個 anchor 2 個分數（物件／背景）→ 2×9 = 18；4 個調整參數 → 4×9 = 36。RPN 不分類別，所以不是 (D)。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">7.（計算）特徵圖 50 × 38，每個位置 9 個 anchor，總共有幾個 anchor？</p>
+    <details class="answer"><summary>看解答</summary><div>\(50\times38\times9=17{,}100\)。可在 <a href="#w-anchor">2.10 的元件</a>把特徵圖改成 50×38 驗算。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">8.（簡答）R-CNN 的邊界框回歸為什麼預測「調整量」而不是直接預測新座標？</p>
+    <details class="answer"><summary>看解答</summary><div>CNN 只看得到框內的內容（候選區域被切出來縮放成 227×227），不知道框在整張影像中的位置，所以改預測中心平移與寬高縮放四個參數，再套用到候選框原本的座標上。</div></details>
+  </div>
+
+  <footer>講義來源：<a href="https://drive.google.com/file/d/1HHiih-kBpcQ8_c3jrCzJPcxBGGWP2O0I/view" target="_blank" rel="noopener">c6_object_detection_pt1.pdf</a> · 下一部分：<a href="c6-2.html">C6 Part 2</a></footer>
+</main>
+</div>
+</body>
+</html>

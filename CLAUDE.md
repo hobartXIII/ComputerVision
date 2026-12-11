@@ -28,8 +28,15 @@
 | C4 進階影像視覺模型（Part 1） | c4_advanced_cnn_part1.pdf | ✅ | ✅ |
 | C4 進階影像視覺模型（Part 2）：DenseNet | c4_advanced_cnn_part2.pdf | ✅ | ✅（`c4-2.html`） |
 | C5 遷移學習與微調 | c5_transfer_learning_and_fine_tuning.pdf | ✅ | ✅ |
+| C6 物件偵測（Part 1） | c6_object_detection_pt1.pdf | — | ✅（`c6.html`） |
+| C6 物件偵測（Part 2） | c6_object_detection_pt2.pdf | — | ✅（`c6-2.html`） |
+| C7 影像分割 | c7_segmentation.pdf | — | ✅ |
+| C8 生成模型：AE、VAE、GAN 與 Diffusion | c8_autoencoders_and_GAN_full.pdf | — | ✅ |
+| C9 網路壓縮 | c10_network_compression.pdf（檔名是 c10，課程上是第 9 份） | — | ✅ |
 
 同一章分成多份講義時，後面的部分用 `c<n>-<part>.html`（例如 C4 Part 2 是 `c4-2.html`，頁首顯示「C4-2」）。
+
+C6～C9 是期末範圍，使用者 2026-12-12 決定只做網頁、不建 Notion 頁面（表中 Notion 欄為 —），問答閱讀筆記照 C0～C5 的完整度寫；題庫（quiz／exam）尚未加入這幾章。
 
 C4 講義標註 (Skip) 的 LeNet、AlexNet、EfficientNet 不在考試範圍，頁面保留但標「不考」。
 
@@ -162,6 +169,16 @@ chapters/exam-data.js 考題問答資料 window.EXAM_DATA（68 題）
 | C5 | 微調策略（`#w-strat`，ResNet-50＋10 類、Adam）、k 怎麼選（`#w-k`） | 特徵提取 20,490（0.09%、94.4 MB）；Last-k k=1 → 14,985,226（63.7%）；k=2 → 22,083,594；Full 23,528,522（376.5 MB） |
 | C5 | LoRA（`#w-lora`）、數字例子（`#w-merge`） | 768×768、r=8 → 12,288（2.08%）；1024、r=16 → 32,768；ViT-B 10 任務 860M vs 91.9M；B=(0.5,1)、A=(2,−1)、x=(3,1) → h=(5.5,6) |
 | C5 | L2-SP（`#w-l2sp`） | α=1、w⁰=(2,1)、w*=(3,3) → L2-SP (2.5,2)、weight decay (1.5,1.5) |
+| C6 | IoU（`#w-iou`）、NMS（`#w-nms`）、配對（`#w-match`） | IoU 0.5625；NMS 門檻 0.5 → 留 A、C、E；TP 1、FP 2、FN 1 |
+| C6 | PR／AP（`#w-pr`）、框回歸（`#w-reg`）、RoI Pool（`#w-roi`）、Anchor（`#w-anchor`） | AP 0.683；t = 0.2／−0.125／0.182／0.223；RoI 切 2+3、3+4；anchors 21,600、cls 18／reg 36 |
+| C6-2 | YOLO（`#w-yolo`）、分數（`#w-score`）、SSD（`#w-ssd`）、YOLOv3（`#w-v3`） | 7×7×30、98 框、1960 分數；只剩 Box1 Dog 0.72；SSD300 共 8,732 框；100×80 → (116,90) IoU 0.766、13×13，共 10,647 框 |
+| C6-2 | EfficientDet（`#w-eff`，論文表格值）、ViT（`#w-vit`）、匈牙利（`#w-hung`） | 融合 0.7；196 patches、768 維、197 tokens；最佳 24 vs 貪婪至少 26（最差 30） |
+| C7 | Transposed conv（`#w-tconv`）、Unpooling（`#w-unpool`） | n=4、k=3、s=2 → 9×9，次數 1、2、4 交錯；9 來自 (1,1)、6 來自 (0,2) |
+| C7 | Bilinear（`#w-bilin`）、分割指標（`#w-seg`） | P=(9.94,7.01) → A 0.144、B 0.868、P 0.513；PA 0.8、IoU 0.615、Dice 0.762、mIoU 0.661 |
+| C8 | AE 瓶頸（`#w-ae`）、潛在空間（`#w-latent`）、重參數化（`#w-reparam`） | d=32 → 8 倍；中點 VAE 100%、AE 0%；μ=2、σ=0.5、ε=1.2 → z 2.6、KL 2.318 |
+| C8 | GAN loss（`#w-gan`）、Diffusion（`#w-diff`） | D(x)=0.9、D(G(z))=0.2 → L_D 0.329、L_G 1.609；t=250 → 原圖 0.724、雜訊 0.690 |
+| C9 | 剪枝（`#w-prune`）、APoZ（`#w-apoz`）、溫度（`#w-kd`） | 剪 50% → CSR 21 > 16；門檻 80% → 剪 B、D；logits [5,2,0]、T=5 → [0.522, 0.286, 0.192]，T=1 → [0.946, 0.047, 0.006] |
+| C9 | 量化（`#w-quant`）、Early exit（`#w-exit`） | 對稱 8-bit S=0.02；非對稱 S≈0.0147、Z=82；τ=0.9 → 平均計算量 0.6 |
 
 C3 門檻元件的分數是依常態分位數排列產生的，讓門檻 0.5 剛好得到講義的 TP90/FN10/FP5/TN40；改分布參數後要重新確認。
 

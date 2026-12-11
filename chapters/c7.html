@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C7 影像分割</title>
+  <meta name="description" content="電腦視覺 C7：語意分割、實例分割、Encoder-Decoder、FCN、Transposed Convolution、U-Net、SegNet、Mask R-CNN、RoIAlign、Pixel Accuracy、IoU、mIoU、Dice">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script defer src="../assets/highlighter.js"></script>
+  <script defer src="../assets/common.js"></script>
+  <script defer src="c7.js"></script>
+</head>
+<body data-chapter="c7">
+<div class="layout">
+<nav class="toc" aria-label="本頁目錄"></nav>
+<main>
+  <p class="eyebrow">C7 · 講義：c7_segmentation</p>
+  <h1>🧩 影像分割（Deep Learning Segmentation）</h1>
+
+  <h2 id="story">📖 故事版：第 7 集：每一個像素都要有名字</h2>
+  <div class="story">
+    <h4>場景 1｜框裡還有葉子</h4>
+    <p>阿明要知道每顆蘋果被蟲咬的面積。框沒辦法回答，框裡還包著葉子和天空。小視需要<strong>影像分割（Image Segmentation）</strong>：<strong>替影像中的每一個像素標上類別</strong>。</p>
+    <p>它先試傳統方法：把每個像素的 RGB（也可以加 x, y 座標）當成特徵向量，用 <strong>K-means</strong> 分成 K = 5 群。蘋果的紅色真的被分到同一群了，可是<strong>哪幾群屬於蘋果，還是要人來挑</strong>。換到停車場的照片更糟：灰色的車、灰色的路面、灰色的建築被分在同一群。小視明白：<strong>顏色相同不代表是同一個物體</strong>，它需要能理解語意的模型。</p>
+
+    <h4>場景 2｜逐像素分類，但太貴了</h4>
+    <p><strong>語意分割（Semantic Segmentation）</strong>就是<strong>逐像素分類</strong>：輸入 H×W×3，網路輸出 <strong>H×W×C</strong> 的分數（C 是類別數），每個像素取 argmax，得到和原圖一樣大的標籤圖。</p>
+    <p>小視想：「那就每一層都維持原始解析度。」它算了一下：224×224 的圖，每層 64 個通道的 3×3 卷積，一層就要 \(224\times224\times64\times(3\times3\times64)\approx18.5\) 億次乘法，堆幾十層根本跑不動。解法是 <strong>Encoder-Decoder 架構</strong>：先<strong>降採樣</strong>擷取整體脈絡（長寬 ↓、通道 ↑），再<strong>升採樣</strong>還原像素層級的細節（長寬 ↑、通道 ↓）。</p>
+
+    <h4>場景 3｜FCN：把全連接層換掉</h4>
+    <p>第一個方法是 <strong>FCN（Fully Convolutional Networks）</strong>。小視拿 C4 的 VGG 改：全連接層要求固定的輸入大小，而且把空間資訊攤平了；<strong>換成卷積層</strong>後，可以輸入任意大小的圖，輸出也從一個類別分數，變成一張粗糙的 <strong>heatmap</strong>。</p>
+    <p>heatmap 只有原圖的 1/32，要放大回去。小視用 <strong>Transposed Convolution</strong>：每個輸入值乘上 kernel 後「蓋」到輸出上，重疊的地方相加，<strong>一對多</strong>，所以輸出變大，而且 kernel 權重可以學。它又叫 deconvolution，但<strong>不是卷積的數學反運算</strong>。</p>
+    <p>試跑後，輸出出現一格一格的<strong>棋盤狀紋路（checkerboard artifacts）</strong>。小視數了一下：kernel 3、stride 2 時，輸出位置被蓋到的次數是 1, 1, 2, 1, 2, 1, 2…，有的位置多算一次。原因是 <strong>kernel size 無法被 stride 整除</strong>。改成 kernel 4、stride 2，中間每個位置都被蓋兩次就均勻了；更常見的做法是<strong>先用 nearest 或 bilinear 放大，再接一般卷積</strong>。</p>
+
+    <h4>場景 4｜放大 32 倍太粗了</h4>
+    <p>從 1/32 直接放大 32 倍，蘋果的邊緣變成一塊一塊的。encoder 降採樣時遺失的細節要從哪裡找回來？FCN 的做法是把 encoder <strong>較淺層、解析度較高</strong>的特徵圖接過來<strong>相加</strong>：</p>
+    <ul>
+      <li><strong>FCN-16s</strong>：conv7（1/32）放大 2 倍，和 pool4（1/16）相加，再放大 16 倍。</li>
+      <li><strong>FCN-8s</strong>：上一步的結果再放大 2 倍，和 pool3（1/8）相加，再放大 8 倍。</li>
+    </ul>
+    <p>相加前要先用 <strong>1×1 卷積</strong>把 pool4、pool3 的通道數轉成類別數 C，形狀才對得上。越淺層的特徵，保留越多位置細節。</p>
+
+    <h4>場景 5｜U-Net 和 SegNet：細節 vs 記憶體</h4>
+    <p>小視再看 <strong>U-Net</strong>（2015，原本用於生物醫學影像）：左半邊逐步縮小（contracting path）、右半邊逐步放大（expansive path），呈 U 字形。和 FCN 不同，<strong>每一層</strong>都有 skip connection，而且用<strong>串接</strong>；decoder 每次放大後都接兩層 3×3 卷積，和 encoder 對稱。邊界很精細，可是每層 encoder 特徵圖都要留到 decoder，串接後通道還加倍，<strong>很吃記憶體</strong>。</p>
+    <p>採收車上的小電腦放不下。小視找到 <strong>SegNet</strong>：encoder 是 VGG16 的 13 層卷積，做 2×2 max pooling 時<strong>記下最大值原本的位置（max pooling index）</strong>；decoder 做 <strong>Unpooling</strong>，把值放回原位、其他補 0，再用卷積把空格填滿。小視估算：224×224×64 的特徵圖，U-Net 要存約 12.8 MB 的浮點數，SegNet 只要每個 2×2 區塊記 4 選 1 的位置（2 bit），約 0.2 MB。代價是<strong>只傳了位置、沒傳特徵內容</strong>，邊界通常不如 U-Net。</p>
+
+    <h4>場景 6｜每一顆都要分開</h4>
+    <p>阿明說：「兩顆蘋果疊在一起，你把它們塗成同一塊紅色，我沒辦法數。」語意分割只分類別，不分個體。要把每個物體分開，是<strong>實例分割（Instance Segmentation）</strong>。小視用 <strong>Mask R-CNN</strong>：<strong>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</strong>，先偵測物體，再替每個候選區域預測一張 mask。</p>
+    <p>它發現 C6 的 RoIPool 會做<strong>兩次四捨五入</strong>（投影到特徵圖一次、切格子一次）。對框影響不大，但 mask 要像素級的位置，偏一格就很明顯。<strong>RoIAlign</strong> 保留小數，用 <strong>bilinear interpolation</strong> 算取樣點的值。小視照講義算一個點：P = (9.94, 7.01)，周圍 4 個格子中心的值是 0.1、0.2、1、0.7。上排內插 \(A=0.56\times0.1+0.44\times0.2=0.144\)，下排 \(B=0.56\times1+0.44\times0.7=0.868\)，上下再內插 \(P=0.49\times0.144+0.51\times0.868\approx0.51\)。距離越近，權重越大。</p>
+    <p>但 Mask R-CNN 很大，論文中大約 5 fps，不適合即時運算。</p>
+
+    <h4>場景 7｜分得好不好</h4>
+    <p>小視用一張 5×5 的小圖評估：實際的蟲咬區域 13 格、預測 8 格，8 格都在實際區域裡，錯了 5 格。</p>
+    <ul>
+      <li><strong>Pixel Accuracy</strong> = 猜對格數 ÷ 總格數 = 20 / 25 = 0.8。</li>
+      <li><strong>IoU</strong> = 交集 ÷ 聯集 = 8 / 13 ≈ 0.615。</li>
+      <li><strong>Dice</strong> = 2 × 交集 ÷（預測 + 實際）= 16 / 21 ≈ 0.762。</li>
+    </ul>
+    <p>阿明說 0.8 看起來不錯。小視搖頭：「如果一張圖 95% 是背景，我全部猜背景，Pixel Accuracy 也有 95%，可是一個蟲咬都沒找到。」所以類別不平衡時要看 IoU、Dice，或每個類別權重一樣的 <strong>mIoU</strong>。Dice 把重疊算兩次，所以比 IoU 高，但可以互相換算 \(\text{Dice}=2\,\text{IoU}/(1+\text{IoU})\)，比較模型時排名一樣。醫學影像的病灶很小，常直接拿 Dice 當 loss。</p>
+
+    <h4>場景 8｜阿明追問：蟲咬的照片太少了</h4>
+    <p>阿明皺眉：「蟲咬的蘋果一年才幾十顆，你要訓練分割模型，照片根本不夠。」小視想起講義最後提到 U-Net 也被用在影像生成（pix2pix、Stable Diffusion）：「也許我可以<strong>自己畫</strong>一些逼真的蟲咬蘋果？」（→ C8）</p>
+
+    <h4>小視的筆記本｜本集學到的判斷法</h4>
+    <ul>
+      <li><strong>偵測 vs 分割</strong>：要面積、邊界 → 分割；要分開每個個體 → 實例分割（Mask R-CNN），只要類別 → 語意分割。</li>
+      <li><strong>Encoder-Decoder</strong>：encoder 長寬 ↓ 通道 ↑；decoder 長寬 ↑ 通道 ↓；輸出 H×W×C，逐像素 argmax。</li>
+      <li><strong>Transposed conv 的棋盤紋</strong>：kernel 不能被 stride 整除 → 用 k = 4、s = 2，或先放大再卷積。</li>
+      <li><strong>把細節找回來</strong>：FCN 2 條 skip、相加；U-Net 每層 skip、串接（精細但吃記憶體）；SegNet 傳位置索引（省記憶體，細節較差）。</li>
+      <li><strong>RoIAlign</strong>：不四捨五入，取樣點用 bilinear 內插（權重是「另一邊」的距離），每格取最大（或平均）。</li>
+      <li><strong>指標</strong>：類別不平衡不要看 Pixel Accuracy；IoU、Dice 不看 TN；mIoU 每類同權重。</li>
+    </ul>
+    <p class="story-note">故事是幫助記憶的改寫，細節與數字以下方筆記為準。<span class="tag add">補充</span></p>
+  </div>
+
+  <h2 id="qa">❓ 問答閱讀筆記</h2>
+  <div class="qa">
+    <p class="qa-lead">依講義順序，把本章用「問題 → 答案」整理一次，答案長度以能直接寫在考卷上為準，老師的關鍵字用粗體。點問題看答案，先自己想再打開。</p>
+
+    <h4>什麼是分割（2.1～2.3）</h4>
+    <details class="qa-item"><summary>Q1. 什麼是影像分割？傳統的像素分群方法有什麼限制？</summary><div>
+      <p>影像分割是<strong>替影像中的每一個像素標上類別</strong>。傳統方法把每個像素當成特徵向量（RGB，也可加 x, y 座標），用 <strong>K-means</strong> 分成 K 群；但<strong>哪幾群屬於物體仍要由人挑選</strong>。真實場景類別多、雜亂、常有遮擋，而且<strong>顏色相同不代表是同一個物體</strong>（灰色的車、路面、建築），所以需要<strong>能理解語意的模型</strong>，而不只是看顏色。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q2. 語意分割的輸入輸出是什麼？為什麼要用 Encoder-Decoder 架構？</summary><div>
+      <p>語意分割 = <strong>逐像素分類</strong>：輸入 H×W×3，網路輸出 <strong>H×W×C</strong> 的分數，再對每個像素取 <strong>argmax</strong> 得到 H×W 的標籤圖。若每一層都維持原始解析度，<strong>計算量太大</strong>，所以<strong>先降採樣擷取整體脈絡，再升採樣還原像素層級的細節</strong>：</p>
+      <ul>
+        <li><strong>Encoder</strong>：擷取特徵，通常沿用 VGG、ResNet、MobileNet 等分類網路當 backbone；長寬 ↓、channel 數 ↑；輸出尺寸小、語意豐富的特徵圖。</li>
+        <li><strong>Decoder</strong>：逐步還原空間解析度，產生逐像素預測；長寬 ↑、channel 數 ↓；輸出 H×W×C 的分割圖。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q3. 語意分割與實例分割的差別？各有哪些模型？</summary><div>
+      <ul>
+        <li><strong>Semantic segmentation</strong>：每個像素分類別，同類的不同個體不分開。模型：<strong>FCN、U-Net、SegNet</strong>。</li>
+        <li><strong>Instance segmentation</strong>：還要分開每一個物體。模型：<strong>Mask R-CNN</strong>（先偵測物體，再預測每個物體的 mask）。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>💬 白話</strong> <span class="tag add">補充</span>：三隻羊，語意分割把牠們都塗成「羊」色；實例分割塗成羊 1、羊 2、羊 3。</p>
+      </div>
+    </div></details>
+
+    <h4>FCN 與上採樣（2.4～2.6）</h4>
+    <details class="qa-item"><summary>Q4. FCN 怎麼把分類網路改成分割網路？為什麼要把全連接層換成卷積層？</summary><div>
+      <p>FCN（Fully Convolutional Networks）<strong>把 CNN 的全連接層換成卷積層，保留空間資訊</strong>，再用<strong>升採樣</strong>把縮小的特徵圖還原成原圖大小。全連接層<strong>要求固定輸入大小</strong>，換成卷積後<strong>可以輸入任意大小的圖片</strong>；輸出也從一個類別分數，變成一張粗糙的 <strong>heatmap</strong>。訓練時 ground truth 整理成 C 個 channel 的 <strong>one-hot</strong>，softmax 輸出用 <strong>cross-entropy</strong> 逼近。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q5. 什麼是 Transposed Convolution？為什麼會產生棋盤狀紋路？如何解決？</summary><div>
+      <ul>
+        <li>一般卷積是<strong>多對一</strong>，輸出變小；Transposed convolution 是<strong>一對多</strong>：每個輸入值乘上 kernel 後「蓋」到輸出上，<strong>重疊處相加</strong>，輸出變大；kernel 權重<strong>可以透過訓練學習</strong>。又稱 deconvolution，但<strong>不是卷積的數學反運算</strong>。</li>
+        <li><strong>Checkerboard artifacts</strong>：<strong>kernel size 無法被 stride 整除</strong>時，輸出某些位置被重複疊加，形成棋盤狀紋路。</li>
+        <li>解法：使用<strong>能被 stride 整除的 kernel</strong>（如 kernel 4、stride 2）；或<strong>先放大再卷積</strong>（較常見）：先用固定規則（nearest 直接複製、bilinear 平滑內插）放大，再接一般卷積讓模型學習，<strong>每個輸出位置都由相同數量的輸入計算</strong>。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：1 維輸入 4 個 1、kernel 3、stride 2 → 輸出長度 \((4-1)\times2+3=9\)，各位置被蓋到的次數 1,1,2,1,2,1,2,1,1，交錯不均；kernel 4 → 長度 10，次數 1,1,2,2,2,2,2,2,1,1，中間均勻。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q6. FCN-16s、FCN-8s 怎麼找回降採樣遺失的細節？</summary><div>
+      <p>從 1/32 直接放大 32 倍，物體邊界非常粗糙。FCN 把 encoder <strong>較淺層、解析度較高的特徵圖</strong>接過來，和放大後的結果<strong>相加（skip connection, element-wise addition）</strong>；相加前先用 <strong>1×1 卷積</strong>把 pool4、pool3 的 channel 數轉成類別數 C。</p>
+      <ul>
+        <li><strong>FCN-16s</strong>：conv7 放大 2 倍，與 pool4（1/16）相加，再放大 16 倍。</li>
+        <li><strong>FCN-8s</strong>：上一步結果再放大 2 倍，與 pool3（1/8）相加，再放大 8 倍。</li>
+      </ul>
+      <p><strong>越淺層的特徵，保留越多位置細節</strong>。</p>
+    </div></details>
+
+    <h4>U-Net 與 SegNet（2.7～2.8）</h4>
+    <details class="qa-item"><summary>Q7. U-Net 的架構與優缺點？和 FCN 有何不同？</summary><div>
+      <p>2015 年提出，原本用於<strong>生物醫學影像分割</strong>。<strong>U 字形</strong>：左半邊逐步縮小（contracting path），右半邊逐步放大（expansive path），<strong>每一層都有串接（concatenate）的 skip connection</strong>。</p>
+      <ul>
+        <li>和 FCN 比：skip connection 數量 FCN 2 條（pool4、pool3）vs U-Net 每一層都有；融合方式 FCN <strong>相加</strong> vs U-Net <strong>串接</strong>；decoder FCN 幾乎沒有卷積層 vs U-Net 每次放大後接兩層 3×3 卷積、和 encoder 對稱。</li>
+        <li>優點：<strong>分割較精細</strong>（保留空間位置與細節，適合需要精確邊界的任務）；結構簡單、容易延伸（3D U-Net、Attention U-Net、UNet++）；應用廣泛（pix2pix、Stable Diffusion）。</li>
+        <li>代價：<strong>記憶體用量大</strong>（每層 encoder 特徵圖都要保留到 decoder，串接後 channel 數加倍）。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q8. SegNet 的特色是什麼？為什麼省記憶體？</summary><div>
+      <p>SegNet（2015）的 encoder 直接使用 <strong>VGG16 的 13 層卷積</strong>（拿掉全連接層）。做 max pooling 時<strong>額外記下每個最大值原本的位置（max pooling index）</strong>；decoder 做 <strong>Unpooling</strong>：依記下的位置把值放回原處，其他補 0，再接卷積把稀疏的空格填滿。Unpooling 不需要學習參數，可學習的部分在後面的卷積。</p>
+      <p><strong>省記憶體</strong>：U-Net 要保留整張特徵圖給 decoder 串接；SegNet 只需保留位置索引（每個 2×2 區塊記住最大值在 4 格中的哪一格），適合自駕車等即時場景。<strong>代價</strong>：只傳了「位置」、沒傳「特徵內容」，邊界細節通常不如 U-Net。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：224×224×64 的特徵圖，U-Net 存 32-bit 浮點數約 12.8 MB；SegNet 存 112×112×64 個 2-bit 索引約 0.2 MB。</p>
+      </div>
+    </div></details>
+
+    <h4>Mask R-CNN 與 RoIAlign（2.9～2.10）</h4>
+    <details class="qa-item"><summary>Q9. Mask R-CNN 的架構？缺點？</summary><div>
+      <p><strong>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</strong>。mask 分支替<strong>每個候選區域預測一張 mask</strong>；RoIAlign 取代 RoIPool，避免四捨五入造成的位置偏移；實作常搭配 <strong>ResNet ＋ FPN</strong> 當 backbone。缺點：<strong>模型大、速度較慢</strong>（論文約 5 fps），不適合即時運算。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q10. RoIAlign 解決 RoIPool 的什麼問題？怎麼做？</summary><div>
+      <p>RoIPool 會做<strong>兩次四捨五入</strong>（ROI 投影到特徵圖、切成格子），對 bounding box 影響不大，但 <strong>mask 需要像素層級的精確位置</strong>。RoIAlign <strong>保留小數、不做四捨五入</strong>，改用 <strong>bilinear interpolation</strong> 計算數值：</p>
+      <ol>
+        <li>候選區域切成固定格數（例 3×3），每格寬高用小數（6.25 ÷ 3 ≈ 2.08、4.53 ÷ 3 ≈ 1.51）。</li>
+        <li>每格取 2×2 個取樣點（1/3、2/3 處）。</li>
+        <li>每個取樣點用周圍 4 個格子中心的值做雙線性內插。</li>
+        <li>每格 4 個點取最大值（實作上也常用平均）。</li>
+      </ol>
+      <p>例（講義）：P = (9.94, 7.01)，A = 0.56×0.1 + 0.44×0.2 = 0.144；B = 0.56×1 + 0.44×0.7 = 0.868；P = 0.49×0.144 + 0.51×0.868 ≈ 0.51。<strong>距離越近權重越大</strong>：每個值乘的權重是「另一邊」的距離。</p>
+    </div></details>
+
+    <h4>評估指標（2.11）</h4>
+    <details class="qa-item"><summary>Q11. Pixel Accuracy、IoU、mIoU、Dice 怎麼算？各有什麼特性？</summary><div>
+      <ul>
+        <li><strong>Pixel Accuracy</strong> = 類別預測正確的像素 ÷ 所有像素。<strong>對小物體不敏感</strong>、<strong>不適合類別嚴重不平衡</strong>（95% 是背景時全猜背景也有 95%）。</li>
+        <li><strong>IoU</strong> = 交集 ÷ 聯集（預測區域與實際區域）。</li>
+        <li><strong>mIoU</strong> = 所有類別 IoU 的平均，<strong>每個類別權重相同</strong>，小物體類別和背景一樣重要。</li>
+        <li><strong>Dice</strong> = 2 × 交集 ÷（預測 ＋ 實際）。和 IoU 一樣<strong>不看背景（TN）</strong>，適合不平衡資料；重疊算兩次所以數值比 IoU 高，<strong>Dice = 2·IoU / (1 + IoU)</strong>，比較模型時排名相同；醫學影像常用 <strong>Dice loss</strong>，避免模型只學會猜背景。</li>
+      </ul>
+      <p>例（講義）：實際 13 格、預測 8 格、交集 8、聯集 13、錯 5 格（共 25 格）→ PA = 20/25 = 0.8、IoU = 8/13 ≈ 0.615、Dice = 16/21 ≈ 0.762。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q12. FCN、U-Net、SegNet、Mask R-CNN 的比較？</summary><div>
+      <div class="table-wrap"><table>
+        <thead><tr><th></th><th>FCN</th><th>U-Net</th><th>SegNet</th><th>Mask R-CNN</th></tr></thead>
+        <tbody>
+          <tr><td>任務</td><td>Semantic</td><td>Semantic</td><td>Semantic</td><td>Instance</td></tr>
+          <tr><td>核心做法</td><td>FC 換成卷積</td><td>對稱 U 形 encoder-decoder</td><td>encoder-decoder ＋ pooling 位置索引</td><td>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</td></tr>
+          <tr><td>融合 encoder 細節</td><td>2 條 skip，相加</td><td>每層 skip，串接</td><td>每層傳位置索引</td><td>FPN</td></tr>
+          <tr><td>輸出</td><td>類別圖</td><td>類別圖</td><td>類別圖</td><td>每個物體一個框 ＋ 一張 mask</td></tr>
+          <tr><td>計算資源</td><td>較少</td><td>較多</td><td>較少</td><td>較多</td></tr>
+        </tbody>
+      </table></div>
+    </div></details>
+  </div>
+
+  <h2 id="summary">1. 本章重點摘要</h2>
+  <p>影像分割替<strong>每一個像素</strong>標上類別。傳統的 K-means 像素分群只看顏色，無法理解語意。<strong>語意分割</strong>就是逐像素分類：輸入 H×W×3、輸出 H×W×C 的分數再取 argmax。為了省計算，採用 <strong>Encoder-Decoder</strong>：encoder 降採樣擷取脈絡，decoder 升採樣還原細節。核心問題是：<strong>降採樣遺失的細節要怎麼找回來？</strong></p>
+  <p><strong>FCN</strong> 把全連接層換成卷積層（可輸入任意大小），用 <strong>transposed convolution</strong> 升採樣（kernel 不能被 stride 整除時會有棋盤紋，可改用 k = 4、s = 2 或先放大再卷積），並用 2 條 skip connection（pool4、pool3）<strong>相加</strong>得到 FCN-16s、FCN-8s。<strong>U-Net</strong> 每一層都用<strong>串接</strong>的 skip connection，邊界精細但吃記憶體；<strong>SegNet</strong> 只傳 max pooling 的<strong>位置索引</strong>做 unpooling，省記憶體但細節較差。</p>
+  <p><strong>實例分割</strong>的代表是 <strong>Mask R-CNN</strong>：Faster R-CNN ＋ mask 分支 ＋ <strong>RoIAlign</strong>（不四捨五入，用 bilinear interpolation）。評估語意分割用 <strong>Pixel Accuracy</strong>（類別不平衡時會誤導）、<strong>IoU</strong>、<strong>mIoU</strong>（各類同權重）、<strong>Dice</strong>（= 2IoU/(1+IoU)）；實例分割用 AP、mAP。</p>
+
+  <h2 id="outline">2. 章節大綱</h2>
+
+  <h3>2.1 什麼是影像分割與傳統方法</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：替影像中的<strong>每一個像素</strong>標上類別，得到物體的精確形狀與面積。</p>
+    <p><strong>✅ 效果</strong>：傳統 K-means 像素分群只看顏色，<strong>顏色相同不代表是同一個物體</strong>，而且要由人挑哪幾群是物體 → 需要能理解語意的模型。</p>
+  </div>
+  <ul>
+    <li>影像分割是替影像中的每一個像素標上類別</li>
+    <li><strong>傳統方法：像素分群</strong>
+      <ul>
+        <li>把每個像素當成一個特徵向量，例如 RGB 顏色，也可以再加上 x, y 座標</li>
+        <li>用 <strong>K-means</strong> 把像素分成 K 群（講義 K = 5）</li>
+        <li>哪幾群屬於貓，仍然要由人來挑選</li>
+      </ul>
+    </li>
+    <li><strong>傳統方法的限制</strong>
+      <ul>
+        <li>真實場景類別多、物體雜亂，而且常有遮擋</li>
+        <li>顏色相同不代表是同一個物體，例如灰色的車、灰色的路面、灰色的建築</li>
+        <li>我們需要能理解語意的模型，而不只是看顏色</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：像素的特徵向量與 K-means 的距離 <span class="tag add">補充</span></h4>
+  $$\mathbf{f}=(R,\ G,\ B)\quad\text{或}\quad(R,\ G,\ B,\ \lambda x,\ \lambda y),\qquad \text{分到最近的群中心 }\arg\min_k\|\mathbf f-\boldsymbol\mu_k\|$$
+  <ul>
+    <li>\(\lambda\)：座標的權重；加了座標，距離很遠但同顏色的像素比較不會被分到同一群</li>
+    <li>K-means 的步驟同 <a href="c1.html">C1</a>：分群 → 更新中心 → 重複</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把「分割」變成「分群」：顏色（和位置）相近的像素歸成一群。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>用它的失敗（顏色 ≠ 語意）說明為什麼要用深度學習做逐像素分類（2.2）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：為什麼「灰色的車」和「灰色的路」會被分在一起 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>車的像素</strong>：(128, 128, 130)；<strong>路的像素</strong>：(125, 126, 128)；<strong>天空</strong>：(135, 180, 235)。</li>
+      <li><strong>車到路的距離</strong>：\(\sqrt{3^2+2^2+2^2}=\sqrt{17}\approx4.1\)。</li>
+      <li><strong>車到天空的距離</strong>：\(\sqrt{7^2+52^2+105^2}\approx117.4\)。
+        <span class="why">只看顏色，車和路幾乎是同一個點，K-means 一定把它們分在同一群。</span></li>
+      <li><strong>加上座標</strong>（\(\lambda=1\)）：車在 (50, 80)、路在 (50, 150) → 距離變成 \(\sqrt{17+70^2}\approx70.1\)，比較分得開，但相鄰的車與路還是分不開；要「懂語意」才行。</li>
+    </ol>
+  </div>
+
+  <h3>2.2 語意分割 = 逐像素分類；Encoder-Decoder</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓每個像素都得到一個類別；但每層都維持原解析度<strong>計算量太大</strong>。</p>
+    <p><strong>✅ 效果</strong>：<strong>Encoder-Decoder</strong>：先降採樣擷取整體脈絡，再升採樣還原像素層級的細節；輸出 H×W×C，逐像素 argmax。</p>
+  </div>
+  <ul>
+    <li>語意分割 = <strong>逐像素分類</strong>：輸出是一張和輸入圖片同樣大小（H × W）的標籤圖
+      <ul><li>實際上，網路輸出的是 <strong>H × W × C</strong> 的分數（C 為類別數），再對每個像素取 <strong>argmax</strong> 得到類別</li></ul>
+    </li>
+    <li>以深度學習進行語意分割：輸入 H × W × 3 → 輸出 H × W × C
+      <ul>
+        <li>每一層都維持原始解析度，計算量太大</li>
+        <li>解法是<strong>先降採樣擷取整體脈絡，再升採樣還原像素層級的細節</strong></li>
+      </ul>
+    </li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>Encoder</th><th>Decoder</th></tr>
+      <tr><th>工作</th><td>擷取特徵，通常沿用 VGG、ResNet、MobileNet 等分類網路當 backbone</td><td>逐步還原空間解析度，產生逐像素的預測</td></tr>
+      <tr><th>尺寸變化</th><td>長寬 ↓，channel 數 ↑</td><td>長寬 ↑，channel 數 ↓</td></tr>
+      <tr><th>輸出</th><td>尺寸小、語意豐富的特徵圖</td><td>H × W × C 的分割圖</td></tr>
+    </table>
+  </div>
+  <p><strong>Question</strong>：encoder 降採樣時遺失了細節，decoder 要怎麼把它找回來？（FCN、U-Net、SegNet 三種答案，見 2.6～2.8）</p>
+
+  <h4 class="formula-head">公式：逐像素 argmax 與為什麼要降採樣 <span class="tag add">補充</span></h4>
+  $$\hat y_{ij}=\arg\max_{c}\ s_{ij,c},\qquad \text{一層卷積的乘法數}=H\cdot W\cdot C_{out}\cdot(k^2 C_{in})$$
+  <ul>
+    <li>\(s_{ij,c}\)：像素 \((i,j)\) 屬於類別 \(c\) 的分數；argmax 後每個像素只剩一個類別</li>
+    <li>乘法數公式同 <a href="c4.html">C4</a>，和 \(H\cdot W\) 成正比：長寬各減半，計算量變 1/4</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：說明分割網路的輸出形狀，以及為什麼不能全程維持原解析度。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>2.4 FCN 的訓練目標：把 ground truth 變成 H×W×C 的 one-hot，對每個像素做 cross-entropy。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：224×224 的圖，3 類（背景、蘋果、葉子） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>輸出形狀</strong>：224×224×3（每個像素 3 個分數）。</li>
+      <li><strong>某個像素</strong>的分數 (背景 0.2, 蘋果 2.1, 葉子 0.5) → argmax = 蘋果。</li>
+      <li><strong>全解析度的一層卷積</strong>（3×3、64 → 64）：\(224\times224\times64\times(9\times64)\approx18.5\) 億次乘法。</li>
+      <li><strong>在 1/8 解析度做同一層</strong>（28×28）：\(28\times28\times64\times576\approx2{,}890\) 萬次，是 1/64。
+        <span class="why">長寬各 ÷ 8，像素數 ÷ 64；所以把大部分的層放在低解析度，最後再放大。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.3 Segmentation Models 總覽</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：分清楚語意分割和實例分割各用什麼模型。</p>
+    <p><strong>✅ 效果</strong>：Semantic：<strong>FCN、U-Net、SegNet</strong>；Instance：<strong>Mask R-CNN</strong>（先偵測物體，再預測每個物體的 mask）。</p>
+  </div>
+  <ul>
+    <li><strong>Semantic segmentation</strong>：FCN、U-Net、SegNet</li>
+    <li><strong>Instance segmentation</strong>：Mask R-CNN（先偵測物體，再預測每個物體的 mask）</li>
+    <li><span class="tag add">補充</span>語意分割不分個體：兩顆疊在一起的蘋果會被塗成同一塊；實例分割會分成蘋果 1、蘋果 2</li>
+  </ul>
+
+  <h3>2.4 FCN（Fully Convolutional Networks）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：把分類 CNN 改成能輸出「空間地圖」的分割網路。</p>
+    <p><strong>✅ 效果</strong>：<strong>全連接層換成卷積層</strong>，保留空間資訊、<strong>可輸入任意大小</strong>；輸出一張粗糙的 heatmap，再<strong>升採樣</strong>回原圖大小。</p>
+  </div>
+  <ul>
+    <li>把 CNN 的全連接層換成卷積層，保留空間資訊；再用升採樣把縮小的特徵圖還原成原圖大小</li>
+    <li><strong>Replace Fully Connected Layers</strong>：
+      <ul>
+        <li>全連接層要求固定輸入大小，換成卷積後可以輸入任意大小的圖片</li>
+        <li>輸出從一個類別分數，變成一張粗糙的 heatmap</li>
+      </ul>
+    </li>
+    <li><strong>訓練目標：One-hot 標籤</strong>
+      <ul>
+        <li>Ground truth 也整理成 C 個 channel，每個像素只在正確類別的 channel 是 1，其他是 0</li>
+        <li>模型輸出的 softmax 機率要盡量接近這個標籤（<strong>cross-entropy loss</strong>）</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：全連接層 = 覆蓋整張特徵圖的卷積 <span class="tag add">補充</span></h4>
+  <ul>
+    <li>VGG16 的 fc6：輸入 7×7×512 攤平 → 4096。換成 <strong>7×7 卷積、4096 個濾波器</strong>，權重完全一樣：\(7\times7\times512\times4096\)</li>
+    <li>輸入 224×224 時特徵圖是 7×7 → 卷積輸出 1×1×4096（和 FC 相同）；輸入 384×384 時特徵圖 12×12 → 輸出 \((12-7+1)^2=6\times6\times4096\)，變成一張「地圖」</li>
+    <li>逐像素 cross-entropy：\(L=-\frac{1}{HW}\sum_{i,j}\sum_c y_{ij,c}\log p_{ij,c}\)</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：說明「換成卷積」為什麼能接受任意大小、輸出空間地圖。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>這張粗糙的 heatmap 就是 2.5 transposed convolution 要放大的對象。</li>
+      <li>和 <a href="c4.html">C4</a> 的 GAP 對照：GAP 也讓網路不依賴固定輸入大小，但它把空間平均掉了；FCN 保留空間。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：VGG16 的 fc6 改成卷積 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>原本</strong>：7×7×512 攤平成 25,088 維，乘 25,088×4096 的矩陣 → 4096 維。</li>
+      <li><strong>改成卷積</strong>：4096 個 7×7×512 的濾波器，每個濾波器就是矩陣的一欄，權重數 \(7\times7\times512\times4096=102{,}760{,}448\) 一樣。</li>
+      <li><strong>輸入 224</strong>：特徵圖 7×7，濾波器剛好蓋滿 → 1×1×4096。</li>
+      <li><strong>輸入 384</strong>：特徵圖 12×12，濾波器可以滑 6×6 個位置 → 6×6×4096。
+        <span class="why">每個位置是「以那附近為中心的分類結果」，整張就是 heatmap。FC 層遇到 12×12×512 會因為維度對不上而無法計算。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.5 Upsampling：Transposed Convolution 與棋盤紋</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：把縮小的特徵圖<strong>放大</strong>回原圖大小，而且放大的方式可以學習。</p>
+    <p><strong>✅ 效果</strong>：一對多、重疊處相加、kernel 可學；但 kernel 不能被 stride 整除時會產生 <strong>checkerboard artifacts</strong>。</p>
+  </div>
+  <ul>
+    <li><strong>一般卷積</strong>：多對一，輸出變小</li>
+    <li><strong>Transposed convolution</strong>：一對多，每個輸入值乘上 kernel 後「蓋」到輸出上，重疊處相加，輸出變大
+      <ul>
+        <li>Kernel 權重可以透過訓練學習</li>
+        <li>又稱 <strong>deconvolution</strong>，但它<strong>不是卷積的數學反運算</strong></li>
+      </ul>
+    </li>
+    <li><strong>可能導致的問題：Checkerboard Artifacts</strong>
+      <ul><li>原因：<strong>kernel size 無法被 stride 整除</strong>時，輸出的某些位置會被重複疊加，形成棋盤狀紋路</li></ul>
+    </li>
+    <li><strong>如何解決</strong>
+      <ul>
+        <li>使用<strong>能被 stride 整除的 kernel</strong>（例如 kernel = 4、stride = 2）</li>
+        <li><strong>先放大，再卷積</strong>（較常見）
+          <ul>
+            <li>第一步：用固定規則放大，例如 <strong>nearest</strong>（直接複製）或 <strong>bilinear</strong>（平滑內插）</li>
+            <li>第二步：接一般卷積，讓模型學習</li>
+            <li>每個輸出位置都由相同數量的輸入計算而來，不會有些位置被多算一次</li>
+          </ul>
+        </li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：Transposed convolution 的輸出大小 <span class="tag add">補充</span></h4>
+  $$n_{out}=(n_{in}-1)\times s+k-2p$$
+  <ul>
+    <li>\(n_{in}\)：輸入邊長；\(s\)：stride；\(k\)：kernel；\(p\)：padding</li>
+    <li>和 <a href="c2.html">C2</a> 卷積的 \(\lfloor(n+2p-k)/s\rfloor+1\) 剛好反過來</li>
+    <li>每個輸出位置被蓋到的次數：\(k\) 是 \(s\) 的倍數時，中間區域每個位置都被蓋 \(k/s\) 次；不是倍數時次數會交錯</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出放大後的尺寸，並看出棋盤紋的成因（覆蓋次數不均）。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>FCN 的 2 倍、16 倍、8 倍放大（2.6）；U-Net 的 expansive path 每次放大 2 倍（2.7）。</li>
+      <li>C8 Autoencoder／GAN 的 decoder、generator 也用上採樣把小向量變成圖。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：1 維輸入 [1, 2]、kernel [1, 1, 1]、stride 2 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>輸出長度</strong>：\((2-1)\times2+3=5\)。</li>
+      <li><strong>第 1 個輸入 1</strong>：\(1\times[1,1,1]\) 蓋到位置 0～2 → [1, 1, 1, 0, 0]。</li>
+      <li><strong>第 2 個輸入 2</strong>：往右移 stride 2，蓋到位置 2～4 → [0, 0, 2, 2, 2]。</li>
+      <li><strong>重疊相加</strong>：[1, 1, 3, 2, 2]。位置 2 被兩個輸入同時蓋到，數值特別大。
+        <span class="why">k = 3 不能被 s = 2 整除，所以每隔一格就有一個位置被多算一次；2 維時橫豎都這樣，就成了棋盤。</span></li>
+      <li><strong>改成 kernel 4</strong>：長度 \((2-1)\times2+4=6\)；兩個輸入蓋在 0～3 和 2～5，重疊在 2、3 → [1, 1, 3, 3, 2, 2]，輸入更長時中間每一格都剛好被蓋 2 次，均勻了。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-tconv">
+    <p class="w-title">Transposed Convolution：每個輸出位置被蓋了幾次？</p>
+    <p class="w-desc"><span class="tag add">補充</span>輸入 n×n 全是 1、kernel k×k 全是 1，輸出的數字就是「被蓋到的次數」。預設 n = 4、k = 3、s = 2，輸出 9×9 應出現 <strong>1、2、4 交錯的棋盤紋</strong>；按「k = 4」看中間變均勻。</p>
+    <div class="controls">
+      <label>輸入 n <input type="range" id="tc-n" min="2" max="6" step="1" value="4"> <span class="val" data-for="tc-n"></span></label>
+      <label>kernel k <input type="range" id="tc-k" min="1" max="5" step="1" value="3"> <span class="val" data-for="tc-k"></span></label>
+      <label>stride s <input type="range" id="tc-s" min="1" max="3" step="1" value="2"> <span class="val" data-for="tc-s"></span></label>
+      <button class="btn" type="button" data-tc="4,3,2">k = 3（棋盤紋）</button>
+      <button class="btn" type="button" data-tc="4,4,2">k = 4（均勻）</button>
+    </div>
+    <div class="mat-row" id="tc-mats"></div>
+    <div class="readout" id="tc-out"></div>
+  </div>
+
+  <h3>2.6 FCN 的 Skip Connection：FCN-16s、FCN-8s</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：從 1/32 直接放大 32 倍，物體<strong>邊界非常粗糙</strong>；要找回 encoder 降採樣時遺失的細節。</p>
+    <p><strong>✅ 效果</strong>：把<strong>淺層、高解析度</strong>的特徵圖（pool4、pool3）接過來<strong>相加</strong>；越淺層保留越多位置細節，FCN-8s 最精細。</p>
+  </div>
+  <ul>
+    <li>直接放大的問題：從 1/32 大小的特徵圖直接放大 32 倍，物體邊界會變得非常粗糙（FCN-32s）</li>
+    <li>把 encoder 中較淺層、解析度較高的特徵圖接過來，和放大後的結果相加（<strong>skip connection, element-wise addition</strong>）</li>
+    <li>相加前，先用 <strong>1×1 卷積</strong>把 pool4、pool3 的 channel 數轉成類別數 C，才能和 conv7 的結果相加</li>
+    <li><strong>FCN-16s</strong>：conv7 放大 2 倍，與 pool4（1/16）相加，再放大 16 倍</li>
+    <li><strong>FCN-8s</strong>：將上一步相加的結果再放大 2 倍，與 pool3（1/8）相加，再放大 8 倍</li>
+    <li>越淺層的特徵，保留越多位置細節</li>
+  </ul>
+
+  <h4 class="formula-head">公式：FCN-8s 的尺寸流程 <span class="tag add">補充</span></h4>
+  $$\underbrace{\tfrac{H}{32}}_{\text{conv7}}\xrightarrow{\times2}\tfrac{H}{16}\ \oplus\ \text{pool4}\xrightarrow{\times2}\tfrac{H}{8}\ \oplus\ \text{pool3}\xrightarrow{\times8}H$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：確認每次相加時兩邊的長寬、通道都對得上。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>和 U-Net（每層、串接）、SegNet（位置索引）比較找回細節的方式（4.1）。</li>
+      <li>和 C6-2 的 FPN 同一個想法：把淺層的位置資訊和深層的語意結合。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：輸入 224×224、C = 21 類（VOC 20 類 ＋ 背景）</p>
+    <ol>
+      <li><strong>conv7</strong>（1/32）：\(224\div32=7\) → 7×7×4096，接 1×1 卷積變 7×7×21。</li>
+      <li><strong>放大 2 倍</strong>：7×7×21 → 14×14×21。</li>
+      <li><strong>pool4</strong>（1/16）是 14×14×512 → 1×1 卷積 → 14×14×21；兩者<strong>相加</strong>得 14×14×21。
+        <span class="why">相加要求形狀完全一樣，所以 pool4 的 512 個通道必須先轉成 21。</span></li>
+      <li><strong>FCN-16s</strong>：14×14×21 直接放大 16 倍 → 224×224×21。</li>
+      <li><strong>FCN-8s</strong>：14×14×21 再放大 2 倍 → 28×28×21，和 pool3（28×28×256 → 1×1 → 28×28×21）相加，再放大 8 倍 → 224×224×21。</li>
+      <li><strong>最後</strong>：每個像素在 21 個通道取 argmax，得到 224×224 的類別圖。</li>
+    </ol>
+  </div>
+
+  <h3>2.7 U-Net</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓 decoder 每一層都拿到同尺寸 encoder 的細節，得到<strong>精確的邊界</strong>（原本用於生物醫學影像）。</p>
+    <p><strong>✅ 效果</strong>：<strong>每一層都有串接的 skip connection</strong>，分割較精細、容易延伸、應用廣；代價是<strong>記憶體用量大</strong>。</p>
+  </div>
+  <ul>
+    <li>2015 年提出，原本用於<strong>生物醫學影像分割</strong>（講義圖：細胞和背景）</li>
+    <li>架構呈 <strong>U 字形</strong>：左半邊逐步縮小（<strong>contracting path</strong>），右半邊逐步放大（<strong>expansive path</strong>），左右同層之間 <strong>concatenate</strong></li>
+    <li>現在是最常用的 encoder-decoder 分割網路之一</li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <tr><th>FCN 和 U-Net 的比較</th><th>FCN</th><th>U-Net</th></tr>
+      <tr><th>Skip connection 數量</th><td>2 條（pool4、pool3）</td><td>每一層都有</td></tr>
+      <tr><th>融合方式</th><td>相加</td><td>串接</td></tr>
+      <tr><th>Decoder</th><td>只有幾次放大和相加，幾乎沒有卷積層</td><td>每次放大後都接兩層 3×3 卷積，和 encoder 對稱</td></tr>
+    </table>
+  </div>
+  <ul>
+    <li><strong>U-Net 的優點</strong>
+      <ul>
+        <li><strong>分割較精細</strong>：每一層都用串接的 skip connection，保留了空間位置和細節，適合需要精確邊界的任務</li>
+        <li><strong>結構簡單、容易延伸</strong>：對稱的設計好理解也好實作，衍生出許多變體，例如 3D U-Net、Attention U-Net、UNet++</li>
+        <li><strong>應用廣泛</strong>：除了分割，也被用在影像生成，例如 pix2pix（GAN）和 Stable Diffusion（見 <a href="c8.html">C8</a>）</li>
+      </ul>
+    </li>
+    <li><strong>代價：記憶體用量大</strong>：每一層的 encoder 特徵圖都要保留到 decoder 使用，串接後 channel 數也會加倍，輸入影像大時很吃記憶體</li>
+  </ul>
+
+  <h4 class="formula-head">公式：U-Net decoder 一層的通道數 <span class="tag add">補充</span></h4>
+  $$C_{\text{concat}}=C_{\text{up}}+C_{\text{skip}},\qquad \text{之後兩層 3×3 卷積把通道降回 } C_{\text{skip}}$$
+  <ul>
+    <li>原論文：最底層 1024 個通道 → 上採樣成 512 → 和 encoder 同層的 512 串接 → 1024 → 兩層 3×3 → 512</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：看出串接讓通道加倍，正是 U-Net 吃記憶體的原因之一。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>和 <a href="c4-2.html">C4-2</a> DenseNet 的串接是同一個操作：只要長寬一樣，通道可以不同。</li>
+      <li>和 2.8 SegNet 比較記憶體。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：U-Net 最底下往上的第一步（原論文的通道數） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>最底層</strong>：1024 個通道。</li>
+      <li><strong>上採樣 2 倍</strong>（2×2 up-conv）：長寬 ×2，通道減半 → 512。</li>
+      <li><strong>串接</strong> encoder 同一層的 512 個通道：\(512+512=1024\)。
+        <span class="why">FCN 是相加，通道不變；U-Net 串接，通道相加，兩份資訊都保留。</span></li>
+      <li><strong>兩層 3×3 卷積</strong>：1024 → 512 → 512，再繼續往上。</li>
+      <li><strong>記憶體</strong>：那 512 個 encoder 通道從往下走的時候就要一直存著，等到往上走回這一層才用得到。</li>
+    </ol>
+  </div>
+
+  <h3>2.8 SegNet</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：用很少的記憶體把 encoder 的位置資訊傳給 decoder，適合即時應用。</p>
+    <p><strong>✅ 效果</strong>：decoder 用 encoder 記下的 <strong>max pooling 位置</strong>做 <strong>Unpooling</strong>；<strong>省記憶體</strong>，但只傳位置、沒傳特徵內容，邊界細節通常不如 U-Net。</p>
+  </div>
+  <ul>
+    <li>2015 年提出，同樣是 encoder-decoder 架構</li>
+    <li>Encoder 直接使用 <strong>VGG16 的 13 層卷積層</strong>，拿掉全連接層</li>
+    <li>特色：decoder 利用 encoder 記下的 max pooling 位置來放大</li>
+    <li><strong>Encoder</strong>：和一般 CNN 一樣做卷積和 2×2 max pooling；做 max pooling 時，額外記下每個最大值原本的位置（<strong>max pooling index</strong>）；講義例：9 來自 (1,1)，6 來自 (0,2)……</li>
+    <li><strong>Decoder</strong>：
+      <ul>
+        <li><strong>Unpooling</strong>：依照 encoder 記下的位置，把值放回原處，其他位置補 0</li>
+        <li>Unpooling 後的特徵圖很稀疏（大部分是 0），所以接著做卷積，把空格填滿</li>
+        <li>Unpooling <strong>不需要學習參數</strong>，可學習的部分在後面的卷積</li>
+        <li>最後用 softmax 預測每個像素的類別</li>
+      </ul>
+    </li>
+    <li><strong>優點：省記憶體</strong>：U-Net 要保留整張特徵圖給 decoder 串接；SegNet 只需保留位置索引，每個 channel 的每個 2×2 區塊，只要記住最大值在 4 格中的哪一格；適合自駕車等需要即時運算的場景</li>
+    <li><strong>代價</strong>：只傳了「位置」，沒傳「特徵內容」，邊界細節通常不如 U-Net</li>
+  </ul>
+
+  <h4 class="formula-head">公式：要存多少資料：U-Net vs SegNet <span class="tag add">補充</span></h4>
+  $$\text{U-Net}=H\times W\times C\times32\ \text{bit},\qquad \text{SegNet}=\tfrac{H}{2}\times\tfrac{W}{2}\times C\times\log_2 4=\tfrac{H}{2}\times\tfrac{W}{2}\times C\times2\ \text{bit}$$
+  <ul>
+    <li>4 格選 1 格，只要 2 bit（00、01、10、11）就能記下位置；實作上常直接用整數存，省得比較少，但仍遠小於整張特徵圖</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：量化 SegNet「只存位置」能省多少記憶體。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>回答「為什麼 SegNet 適合自駕車等即時場景」這類比較題。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：224×224×64 的特徵圖 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>U-Net 要存的</strong>：整張 224×224×64 = 3,211,264 個 32-bit 浮點數 → \(3{,}211{,}264\times4\) bytes ≈ 12.8 MB。</li>
+      <li><strong>SegNet 要存的</strong>：max pooling 後有 112×112×64 = 802,816 個區塊，每個記 2 bit → 1,605,632 bit ≈ 0.2 MB。</li>
+      <li><strong>比例</strong>：約 1/64。
+        <span class="why">每 4 個浮點數（128 bit）只換成一個 2-bit 的位置，\(128\div2=64\)。</span></li>
+      <li><strong>代價</strong>：decoder 只知道「最大值在哪一格」，不知道另外 3 格原本是多少，那些細節要靠後面的卷積猜。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-unpool">
+    <p class="w-title">SegNet：Max Pooling 記位置 → Unpooling 放回原位</p>
+    <p class="w-desc">講義的例子：左上區塊的 9 來自 (1, 1)、右上區塊的 6 來自 (0, 2)。點左邊 4×4 的格子可以改數值（每次 +1，到 9 回到 0），看位置索引和 unpooling 的結果怎麼變。</p>
+    <div class="mat-row" id="up-mats"></div>
+    <div class="readout" id="up-out"></div>
+  </div>
+
+  <h3>2.9 Mask R-CNN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：做<strong>實例分割</strong>：不只分類別，還要把每一個物體分開。</p>
+    <p><strong>✅ 效果</strong>：<strong>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</strong>，每個物體一個框 ＋ 一張 mask；但<strong>模型大、速度慢</strong>（約 5 fps）。</p>
+  </div>
+  <ul>
+    <li>架構：<strong>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</strong>（<a href="c6.html">C6-1</a>）</li>
+    <li><strong>Mask 分支</strong>：替每個候選區域預測一張 mask</li>
+    <li><strong>RoIAlign</strong>：取代 RoIPool，避免四捨五入造成的位置偏移</li>
+    <li>實作上常搭配 <strong>ResNet ＋ FPN</strong> 當 backbone</li>
+    <li>缺點：模型大，速度較慢（論文中約 5 fps），不適合需要即時運算的場景</li>
+    <li><span class="tag add">補充</span>mask 分支對每個 ROI 輸出 \(m\times m\times C\)（論文 28×28），只取預測類別那一張，用逐像素的 sigmoid ＋ binary cross-entropy，類別之間不互相競爭</li>
+  </ul>
+
+  <h3>2.10 RoIAlign</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：RoIPool 的<strong>兩次四捨五入</strong>對框影響不大，但 mask 需要<strong>像素層級的精確位置</strong>。</p>
+    <p><strong>✅ 效果</strong>：<strong>保留小數、不做四捨五入</strong>，改用 <strong>bilinear interpolation</strong> 計算取樣點的值，mask 的位置更準。</p>
+  </div>
+  <ul>
+    <li>RoIPool 會做兩次四捨五入（1st rounding：ROI 投影到特徵圖；2nd rounding：切成格子）</li>
+    <li>對 bounding box 影響不大，但 mask 需要像素層級的精確位置</li>
+    <li>RoIAlign 保留小數，不做四捨五入，改用 bilinear interpolation 計算數值</li>
+    <li><strong>ROI Align Process</strong>（講義例；內插過程為 extra）：
+      <ol>
+        <li>候選區域：左上角 (9.25, 6.00)，寬 6.25、高 4.53</li>
+        <li>切成固定格數（此例 3×3）：每格寬 6.25 ÷ 3 ≈ 2.08、高 4.53 ÷ 3 ≈ 1.51</li>
+        <li>每格取 2×2 個點（1/3、2/3 處）：x：9.25 + 2.08 × 1/3 ≈ 9.94、9.25 + 2.08 × 2/3 ≈ 10.64；y：6.00 + 1.51 × 1/3 ≈ 6.50、6.00 + 1.51 × 2/3 ≈ 7.01</li>
+        <li>每個取樣點用周圍 4 個格子中心（灰點，特徵值放在這裡）的值內插</li>
+        <li>每格 4 個點 → 內插 → <strong>取最大值</strong>（實作上也常改用平均值）</li>
+      </ol>
+    </li>
+    <li>講義的 3×3 輸出數值是圖片 <span class="tag chk">待確認</span>擷取到的文字順序打亂了；第一格的 4 個取樣點約為 0.14、0.21、0.51、0.46，取最大 0.51</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Bilinear Interpolation</h4>
+  <p>P 周圍 4 個格子中心：左上 \(Q_{11}\)、右上 \(Q_{21}\)、左下 \(Q_{12}\)、右下 \(Q_{22}\)；P 距左上角水平 \(d_x\)、垂直 \(d_y\)（格距 = 1）：</p>
+  $$A=(1-d_x)\,Q_{11}+d_x\,Q_{21},\qquad B=(1-d_x)\,Q_{12}+d_x\,Q_{22},\qquad P=(1-d_y)\,A+d_y\,B$$
+  <ul>
+    <li><strong>距離越近，權重越大</strong>：每個值乘上的權重，是「另一邊」的距離</li>
+    <li>例如 x = 9.94 離 0.1 只有 0.44，所以 0.1 的權重是另一段距離 0.56</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：在不是整數的位置估一個特徵值，不必四捨五入到最近的格子。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>2.5 的「先放大再卷積」裡，bilinear 放大用的也是這個公式。</li>
+      <li>影像縮放、旋轉等幾何轉換都用它計算新像素值。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的綠色取樣點 P = (9.94, 7.01)</p>
+    <ol>
+      <li><strong>周圍 4 個格子中心</strong>：(9.5, 6.5) = 0.1、(10.5, 6.5) = 0.2、(9.5, 7.5) = 1、(10.5, 7.5) = 0.7。</li>
+      <li><strong>距離</strong>：\(d_x=9.94-9.5=0.44\)、\(d_y=7.01-6.5=0.51\)。</li>
+      <li><strong>上排（y = 6.5）</strong>：\(A=0.56\times0.1+0.44\times0.2=0.056+0.088=0.144\)。
+        <span class="why">P 離左邊（0.1）只有 0.44，比較近，所以 0.1 拿到比較大的權重 0.56。</span></li>
+      <li><strong>下排（y = 7.5）</strong>：\(B=0.56\times1+0.44\times0.7=0.56+0.308=0.868\)。</li>
+      <li><strong>上下內插</strong>：\(P=0.49\times0.144+0.51\times0.868=0.0706+0.4427\approx0.51\)。</li>
+      <li><strong>對照 RoIPool</strong> <span class="tag add">補充</span>：候選區域 (9.25, 6.00, 寬 6.25, 高 4.53) 第 1 次四捨五入成 (9, 6, 寬 6, 高 5)，右下角從 (15.5, 10.53) 變成 (15, 11)，整個框偏了將近半格；切 3×3 時 5 ÷ 3 又要取整（第 2 次）。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-bilin">
+    <p class="w-title">Bilinear Interpolation：拖動取樣點</p>
+    <p class="w-desc">講義的 4 個格子中心值。拉動 P 的位置，看權重怎麼分配；預設 P = (9.94, 7.01) 應得 <strong>A = 0.144、B = 0.868、P ≈ 0.51</strong>。</p>
+    <div class="controls">
+      <label>P 的 x <input type="range" id="bl-x" min="9.5" max="10.5" step="0.01" value="9.94"> <span class="val" data-for="bl-x"></span></label>
+      <label>P 的 y <input type="range" id="bl-y" min="6.5" max="7.5" step="0.01" value="7.01"> <span class="val" data-for="bl-y"></span></label>
+    </div>
+    <div id="bl-svg"></div>
+    <div class="readout" id="bl-out"></div>
+  </div>
+
+  <h3>2.11 Segmentation Metrics</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：衡量分割結果好不好；要小心類別不平衡（背景太多）。</p>
+    <p><strong>✅ 效果</strong>：Pixel Accuracy 簡單但會被背景騙；<strong>IoU、Dice 不看 TN</strong>，適合不平衡；<strong>mIoU 每類同權重</strong>；實例分割用 AP、mAP。</p>
+  </div>
+  <ul>
+    <li><strong>Semantic segmentation</strong>：Pixel Accuracy、Intersection over Union（IoU）、Mean Intersection over Union（mIoU）、Dice Coefficient（F1）</li>
+    <li><strong>Instance segmentation</strong>：Average Precision（AP）、Mean Average Precision（mAP）（<a href="c6.html">C6-1</a>）</li>
+    <li><strong>Pixel Accuracy</strong>：計算所有像素中，類別預測正確的比例
+      <ul>
+        <li><strong>對小物體不敏感</strong>：小物體佔的像素少，就算完全猜錯，對整體數值影響也很小</li>
+        <li>適合評估整體的分割表現，但<strong>不適合類別嚴重不平衡</strong>的資料</li>
+        <li>例：一張圖 95% 是背景，模型把所有像素都猜成背景，Pixel Accuracy 仍有 95%，但一個物體都沒找到</li>
+      </ul>
+    </li>
+    <li><strong>IoU</strong>：預測區域與實際區域的交集 ÷ 聯集（和 C6-1 的框 IoU 同概念，只是換成像素集合）</li>
+    <li><strong>mIoU</strong>：The average IoU for all classes；每個類別的權重相同，所以小物體類別的表現和背景一樣重要</li>
+    <li><strong>Dice Coefficient</strong>：
+      <ul>
+        <li>和 IoU 一樣<strong>不看背景（TN）</strong>，適合類別不平衡的資料</li>
+        <li>Dice 把重疊部分算兩次，所以數值比 IoU 高；兩者可互相換算：<strong>Dice = 2·IoU / (1 + IoU)</strong>，比較模型時排名相同</li>
+        <li>醫學影像的病灶通常很小，常用 Dice 當訓練的 loss（<strong>Dice loss</strong>），避免模型只學會猜背景</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：分割指標</h4>
+  $$\text{PA}=\frac{\text{猜對的像素}}{\text{總像素}}=\frac{TP+TN}{TP+TN+FP+FN},\qquad \text{IoU}=\frac{|P\cap G|}{|P\cup G|}=\frac{TP}{TP+FP+FN}$$
+  $$\text{Dice}=\frac{2|P\cap G|}{|P|+|G|}=\frac{2TP}{2TP+FP+FN},\qquad \text{mIoU}=\frac{1}{C}\sum_{c}\text{IoU}_c,\qquad \text{Dice}=\frac{2\,\text{IoU}}{1+\text{IoU}}$$
+  <ul>
+    <li>\(P\)：預測為物體的像素集合；\(G\)：實際的物體像素集合</li>
+    <li>Dice 寫成 TP／FP／FN 就是 <a href="c3.html">C3</a> 的 F1 score，所以講義寫「Dice Coefficient（F1）」 <span class="tag add">補充</span></li>
+    <li>Dice loss 常寫成 \(1-\text{Dice}\) <span class="tag add">補充</span></li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用不同角度評估分割：整體對多少（PA）、物體重疊得多好（IoU、Dice）、每類一樣重要（mIoU）。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>Dice loss 直接拿來訓練小病灶分割；mIoU 是語意分割論文最常報告的指標。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的 5×5 例子（白色 = 物體、黑色 = 背景）</p>
+    <ol>
+      <li><strong>數格子</strong>：實際的物體 13 格、預測的物體 8 格；交集（兩者都是物體）8 格；聯集（任一方是物體）13 格；預測錯誤 5 格。</li>
+      <li><strong>Pixel Accuracy</strong>：猜對的格數 = 25 − 5 = 20 → \(20\div25=0.8\)。
+        <span class="why">猜對包含「兩邊都是背景」的 12 格（TN），所以 PA 會被背景撐高。</span></li>
+      <li><strong>IoU</strong>：\(8\div13\approx0.615\)。</li>
+      <li><strong>Dice</strong>：\(2\times8\div(8+13)=16\div21\approx0.762\)。</li>
+      <li><strong>換算驗證</strong>：\(2\times0.615\div(1+0.615)=1.231\div1.615\approx0.762\)，一致。</li>
+      <li><strong>mIoU</strong> <span class="tag add">補充</span>：背景類 實際 12 格、預測 17 格、交集 12、聯集 17 → IoU ≈ 0.706；mIoU = (0.615 + 0.706) ÷ 2 ≈ 0.66。</li>
+      <li><strong>不平衡陷阱</strong>：若 100 格中只有 5 格是物體，全部猜背景 → PA = 95/100 = 0.95，但物體 IoU = 0、Dice = 0。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-seg">
+    <p class="w-title">分割指標：點格子改預測</p>
+    <p class="w-desc">講義的 5×5 例子：綠框是實際的物體（13 格），藍色是預測為物體的格子（8 格）。點右邊的格子切換預測，預設應得 <strong>PA 0.8、IoU 0.615、Dice 0.762</strong>。</p>
+    <div class="controls">
+      <button class="btn" type="button" id="sg-reset">還原講義例子</button>
+      <button class="btn" type="button" id="sg-bg">全部猜背景</button>
+      <button class="btn" type="button" id="sg-all">全部猜物體</button>
+    </div>
+    <div class="mat-row" id="sg-mats"></div>
+    <div class="readout" id="sg-out"></div>
+  </div>
+
+  <h2 id="glossary">3. 關鍵名詞表</h2>
+  <div class="table-wrap">
+    <table class="glossary">
+      <tr><th>名詞（中／英）</th><th>定義</th><th>一句話直覺解釋</th></tr>
+      <tr><td>影像分割（Image Segmentation）</td><td>替每一個像素標上類別</td><td>用色筆把每個像素塗上類別</td></tr>
+      <tr><td>語意分割（Semantic Segmentation）</td><td>逐像素分類，同類不分個體</td><td>所有羊都塗同一色</td></tr>
+      <tr><td>實例分割（Instance Segmentation）</td><td>逐像素分類並分開每個物體</td><td>羊 1、羊 2 各塗一色</td></tr>
+      <tr><td>K-means 像素分群</td><td>以像素顏色（與座標）分成 K 群</td><td>只看顏色分堆</td></tr>
+      <tr><td>Encoder-Decoder</td><td>先降採樣擷取脈絡，再升採樣還原細節</td><td>先看大局、再描邊</td></tr>
+      <tr><td>FCN（Fully Convolutional Networks）</td><td>全連接層換成卷積層的分割網路</td><td>沒有 FC，輸出是一張地圖</td></tr>
+      <tr><td>Heatmap</td><td>FCN 輸出的粗糙空間分數圖</td><td>低解析度的類別地圖</td></tr>
+      <tr><td>上採樣（Upsampling）</td><td>把特徵圖放大</td><td>放大鏡</td></tr>
+      <tr><td>轉置卷積（Transposed Convolution, Deconvolution）</td><td>一對多、重疊相加、kernel 可學的上採樣</td><td>把每個值「蓋章」到大圖上</td></tr>
+      <tr><td>棋盤狀紋路（Checkerboard Artifacts）</td><td>kernel 不能被 stride 整除時，覆蓋次數不均造成的紋路</td><td>蓋章蓋得不平均</td></tr>
+      <tr><td>Nearest／Bilinear</td><td>直接複製最近值／依距離加權內插的固定放大法</td><td>複製貼上／平滑過渡</td></tr>
+      <tr><td>Skip Connection</td><td>把 encoder 的特徵直接接到 decoder</td><td>把細節抄近路送過去</td></tr>
+      <tr><td>FCN-32s／16s／8s</td><td>最後放大 32／16／8 倍的版本（用 0／1／2 條 skip）</td><td>數字越小越精細</td></tr>
+      <tr><td>U-Net</td><td>U 字形、每層串接 skip 的 encoder-decoder</td><td>每層都對照原圖描邊</td></tr>
+      <tr><td>Contracting／Expansive Path</td><td>U-Net 縮小的左半邊／放大的右半邊</td><td>下山、上山</td></tr>
+      <tr><td>SegNet</td><td>VGG16 encoder ＋ 用 pooling 位置索引 unpooling 的 decoder</td><td>只記「最大值在哪」</td></tr>
+      <tr><td>Max Pooling Index</td><td>每個 2×2 區塊最大值的原始位置</td><td>4 選 1 的座位號碼</td></tr>
+      <tr><td>Unpooling</td><td>把值放回記下的位置，其他補 0</td><td>把人放回原座位</td></tr>
+      <tr><td>Mask R-CNN</td><td>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</td><td>框出來，再在框裡描輪廓</td></tr>
+      <tr><td>RoIAlign</td><td>不四捨五入、用 bilinear 內插取樣的 ROI 特徵擷取</td><td>不取整的 RoIPool</td></tr>
+      <tr><td>雙線性內插（Bilinear Interpolation）</td><td>先左右、再上下依距離加權</td><td>離誰近就像誰</td></tr>
+      <tr><td>Pixel Accuracy</td><td>猜對像素 ÷ 總像素</td><td>整體答對率，會被背景騙</td></tr>
+      <tr><td>IoU／mIoU</td><td>交集 ÷ 聯集／各類 IoU 的平均</td><td>重疊程度／每類同樣重要</td></tr>
+      <tr><td>Dice Coefficient（F1）</td><td>2 × 交集 ÷（預測 ＋ 實際）</td><td>重疊算兩次的 IoU</td></tr>
+      <tr><td>Dice Loss</td><td>用 Dice 當訓練目標（常為 1 − Dice）</td><td>逼模型別只猜背景</td></tr>
+    </table>
+  </div>
+
+  <h2 id="compare">4. 方法比較</h2>
+  <h3>4.1 四種分割模型（講義 Comparison）</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>FCN</th><th>U-Net</th><th>SegNet</th><th>Mask R-CNN</th></tr>
+      <tr><th>任務</th><td>Semantic</td><td>Semantic</td><td>Semantic</td><td>Instance</td></tr>
+      <tr><th>核心做法</th><td>分類網路的全連接層換成卷積</td><td>對稱的 U 形 encoder-decoder</td><td>Encoder-decoder ＋ pooling 位置索引</td><td>Faster R-CNN ＋ mask 分支 ＋ RoIAlign</td></tr>
+      <tr><th>融合 encoder 細節的方式</th><td>2 條 skip connection，相加</td><td>每一層 skip connection，串接</td><td>每一層傳遞位置索引</td><td>FPN</td></tr>
+      <tr><th>輸出</th><td>整張圖的類別圖</td><td>整張圖的類別圖</td><td>整張圖的類別圖</td><td>每個物體一個框 ＋ 一張 mask</td></tr>
+      <tr><th>計算資源需求</th><td>較少</td><td>較多</td><td>較少</td><td>較多</td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 上採樣方法 <span class="tag add">補充</span></h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>Transposed Conv</th><th>Nearest／Bilinear ＋ Conv</th><th>Unpooling（SegNet）</th></tr>
+      <tr><th>可學參數</th><td>有（kernel）</td><td>放大沒有，後面的卷積有</td><td>沒有，後面的卷積有</td></tr>
+      <tr><th>需要額外資訊</th><td>不需要</td><td>不需要</td><td>需要 encoder 的位置索引</td></tr>
+      <tr><th>棋盤紋</th><td>k 不能被 s 整除時會有</td><td>不會</td><td>不會（但很稀疏）</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 分割指標 <span class="tag add">補充</span></h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>看不看 TN（背景）</th><th>類別不平衡</th><th>講義例</th></tr>
+      <tr><td>Pixel Accuracy</td><td>看</td><td>會被背景撐高</td><td>0.8</td></tr>
+      <tr><td>IoU</td><td>不看</td><td>適合</td><td>0.615</td></tr>
+      <tr><td>Dice</td><td>不看</td><td>適合（常當 loss）</td><td>0.762</td></tr>
+      <tr><td>mIoU</td><td>背景也是一類</td><td>每類同權重</td><td>≈ 0.66</td></tr>
+    </table>
+  </div>
+
+  <h2 id="figures">5. 圖表說明</h2>
+  <ul>
+    <li><strong>What is Segmentation 圖</strong>：街景照片旁邊是同樣大小的彩色標籤圖，每種顏色代表一個類別（路、車、人、樹…）。</li>
+    <li><strong>K-means 像素分群圖</strong>：一隻貓的照片用 K = 5 分群，貓身的顏色被分成幾群，要人挑出哪幾群是貓。</li>
+    <li><strong>逐像素分類圖</strong>：輸入圖 → H×W×C 的分數立方體 → argmax → H×W 的標籤圖。</li>
+    <li><strong>Encoder-Decoder 圖</strong>：左邊越來越小、越來越厚（通道多），右邊越來越大、越來越薄。</li>
+    <li><strong>Replace FC 圖</strong>：上排一般分類網路輸出「tabby cat」一個分數；下排換成卷積後輸出一張 tabby cat heatmap。</li>
+    <li><strong>Transposed Convolution 圖</strong>：2×2 輸入的每個值乘上 3×3 kernel，蓋到 4×4（或更大）的輸出上，重疊的地方相加；<a href="#w-tconv">2.5 的元件</a>重現了覆蓋次數。</li>
+    <li><strong>Checkerboard 圖</strong>：生成影像上出現細格紋路（distill.pub 的範例）。</li>
+    <li><strong>FCN Skip Connection 圖</strong>：conv7 → 2× → ⊕ pool4 → 2× → ⊕ pool3 → 8×；下方三張結果 FCN-32s、16s、8s 越來越精細。</li>
+    <li><strong>U-Net 圖</strong>：U 形，左邊 contracting path、右邊 expansive path，灰色箭頭（copy and crop）把左邊的特徵圖串接到右邊。</li>
+    <li><strong>SegNet 圖</strong>：encoder 的 pooling indices 用虛線箭頭送到 decoder 對應的 upsampling 層；<a href="#w-unpool">2.8 的元件</a>重現 max pooling 與 unpooling。</li>
+    <li><strong>Mask R-CNN 圖</strong>：Faster R-CNN 的 class box 分支之外，多一條 conv → mask 分支，每個人身上有一層彩色 mask。</li>
+    <li><strong>RoIAlign 圖</strong>：虛線格是特徵圖，黑框是浮點數的 ROI，切成 3×3，每格 4 個取樣點，用周圍 4 個格子中心內插；<a href="#w-bilin">2.10 的元件</a>重現綠色取樣點 P 的計算。</li>
+    <li><strong>Metrics Example 圖</strong>：5×5 的白（物體）黑（背景）格子，實際與預測並排；<a href="#w-seg">2.11 的元件</a>可以點格子重算。</li>
+  </ul>
+
+  <h2 id="traps">6. 常見觀念陷阱</h2>
+  <ul>
+    <li><strong>分割輸出是 H×W×C 的分數</strong>，argmax 後才是 H×W 的標籤圖。</li>
+    <li><strong>語意分割不分個體</strong>；要分開每個物體是實例分割（Mask R-CNN）。</li>
+    <li><strong>Transposed convolution 不是卷積的反運算</strong>，只是「一對多」的放大方式，權重可學。</li>
+    <li><strong>棋盤紋的原因是 kernel 不能被 stride 整除</strong>（不是 kernel 太大或太小）。</li>
+    <li><strong>FCN 的 skip 是相加</strong>（要先 1×1 卷積對齊通道），U-Net 是串接（通道加倍）。</li>
+    <li><strong>FCN-8s 比 FCN-32s 精細</strong>：數字是最後放大的倍數，越小代表接了越淺的層。</li>
+    <li><strong>SegNet 傳的是位置索引</strong>，不是特徵圖；unpooling 沒有可學參數。</li>
+    <li><strong>U-Net 精細但吃記憶體；SegNet 省記憶體但細節差</strong>，不要反過來。</li>
+    <li><strong>RoIAlign 不做四捨五入</strong>；RoIPool 做兩次。</li>
+    <li><strong>Bilinear 的權重是「另一邊」的距離</strong>：離 0.1 近（0.44），0.1 的權重是 0.56。</li>
+    <li><strong>Pixel Accuracy 高 ≠ 分割好</strong>：95% 是背景時全猜背景也有 0.95。</li>
+    <li><strong>Dice 一定 ≥ IoU</strong>，但兩者排名相同；Dice 就是 F1。</li>
+  </ul>
+
+  <h2 id="quiz">7. 自我測驗</h2>
+  <div class="quiz" data-answer="C">
+    <p class="q">1.（選擇）Transposed convolution 輸入 5×5、kernel 4、stride 2、padding 0，輸出大小是？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 10×10</button><button data-opt="B">(B) 11×11</button>
+      <button data-opt="C">(C) 12×12</button><button data-opt="D">(D) 9×9</button>
+    </div>
+    <div class="explain" hidden><strong>(C)</strong>。\((5-1)\times2+4=12\)。4 能被 2 整除，不會有棋盤紋。</div>
+  </div>
+  <div class="quiz" data-answer="B">
+    <p class="q">2.（選擇）下列哪個組合最可能產生 checkerboard artifacts？</p>
+    <div class="opts">
+      <button data-opt="A">(A) kernel 4、stride 2</button><button data-opt="B">(B) kernel 3、stride 2</button>
+      <button data-opt="C">(C) kernel 2、stride 2</button><button data-opt="D">(D) 先 bilinear 放大再 3×3 卷積</button>
+    </div>
+    <div class="explain" hidden><strong>(B)</strong>。3 不能被 2 整除，輸出位置的覆蓋次數交錯不均。(A)(C) 都能整除；(D) 是常見的解法。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">3.（簡答）FCN、U-Net、SegNet 分別用什麼方式把 encoder 的細節傳給 decoder？各有什麼取捨？</p>
+    <details class="answer"><summary>看解答</summary><div>FCN：2 條 skip connection（pool4、pool3），先 1×1 卷積再相加，計算少但細節有限。U-Net：每一層都有 skip connection，用串接，邊界最精細，但要保留所有 encoder 特徵圖、通道加倍，記憶體大。SegNet：每一層傳 max pooling 的位置索引做 unpooling，很省記憶體、適合即時，但只傳位置不傳內容，邊界細節較差。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">4.（計算）5×5 的圖，實際物體 10 格、預測物體 8 格，其中 6 格重疊。求 Pixel Accuracy、IoU、Dice。</p>
+    <details class="answer"><summary>看解答</summary><div>聯集 = 10 + 8 − 6 = 12；錯的格數 = 聯集 − 交集 = 6，猜對 25 − 6 = 19。PA = 19/25 = 0.76；IoU = 6/12 = 0.5；Dice = 2×6/(8+10) = 12/18 ≈ 0.667。驗證：2×0.5/(1+0.5) = 0.667。</div></details>
+  </div>
+  <div class="quiz" data-answer="A">
+    <p class="q">5.（選擇）Mask R-CNN 用 RoIAlign 取代 RoIPool 的主要原因是？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 避免四捨五入造成的位置偏移，mask 需要像素級的精確位置</button><button data-opt="B">(B) 減少參數量</button>
+      <button data-opt="C">(C) 讓輸出大小可以不固定</button><button data-opt="D">(D) 取代 NMS</button>
+    </div>
+    <div class="explain" hidden><strong>(A)</strong>。RoIPool 做兩次四捨五入，對框影響小，但 mask 偏一格就很明顯；RoIAlign 保留小數、用 bilinear 內插。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">6.（計算）取樣點 P 周圍 4 個格子中心：左上 2、右上 4、左下 6、右下 8；P 距左上角水平 0.25、垂直 0.5。用 bilinear interpolation 求 P。</p>
+    <details class="answer"><summary>看解答</summary><div>上排 A = 0.75×2 + 0.25×4 = 2.5；下排 B = 0.75×6 + 0.25×8 = 6.5；P = 0.5×2.5 + 0.5×6.5 = 4.5。可在 <a href="#w-bilin">2.10 的元件</a>對照概念。</div></details>
+  </div>
+  <div class="quiz" data-answer="D">
+    <p class="q">7.（選擇）一張圖 95% 是背景，模型全部預測為背景。下列敘述何者正確？</p>
+    <div class="opts">
+      <button data-opt="A">(A) Pixel Accuracy = 0.05</button><button data-opt="B">(B) 物體的 IoU = 0.95</button>
+      <button data-opt="C">(C) Dice = 0.95</button><button data-opt="D">(D) Pixel Accuracy = 0.95，但物體的 IoU 與 Dice 都是 0</button>
+    </div>
+    <div class="explain" hidden><strong>(D)</strong>。這就是 Pixel Accuracy 不適合類別不平衡的原因；IoU、Dice 不看背景（TN）。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">8.（簡答）為什麼 FCN 要把全連接層換成卷積層？</p>
+    <details class="answer"><summary>看解答</summary><div>全連接層要求固定的輸入大小，而且把空間資訊攤平了；換成卷積層後可以輸入任意大小的圖片，並保留空間資訊，輸出從一個類別分數變成一張 heatmap，再升採樣回原圖大小就能逐像素分類。</div></details>
+  </div>
+
+  <footer>講義來源：<a href="https://drive.google.com/file/d/1HH4qUpgKpbtuuZzqbCxcVNdrQ6plZsi3/view" target="_blank" rel="noopener">c7_segmentation.pdf</a> · 上一章：<a href="c6-2.html">C6 Part 2</a> · 下一章：<a href="c8.html">C8 生成模型</a></footer>
+</main>
+</div>
+</body>
+</html>

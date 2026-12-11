@@ -1,0 +1,1208 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C6 物件偵測（Part 2）</title>
+  <meta name="description" content="電腦視覺 C6（Part 2）：YOLO、SSD、YOLOv3、FPN、EfficientDet（BiFPN）、Vision Transformer、DETR、匈牙利演算法">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script defer src="../assets/highlighter.js"></script>
+  <script defer src="../assets/common.js"></script>
+  <script defer src="c6-2.js"></script>
+</head>
+<body data-chapter="c6-2">
+<div class="layout">
+<nav class="toc" aria-label="本頁目錄"></nav>
+<main>
+  <p class="eyebrow">C6 Part 2 · 講義：c6_object_detection_pt2</p>
+  <h1>⚡ 物件偵測（Part 2）：單階段偵測器與 Transformer</h1>
+
+  <h2 id="story">📖 故事版：第 6-2 集：只看一眼</h2>
+  <div class="story">
+    <h4>場景 1｜採收車等不了</h4>
+    <p>阿明的採收車一秒鐘要看好幾十張畫面，Faster R-CNN 大約 7 FPS，跟不上。小視翻到 2015 年提出的 <strong>YOLO（You Only Look Once）</strong>：它是<strong>單階段偵測器（single-stage detector）</strong>，不先找候選區域，<strong>一次前向傳遞</strong>就同時預測位置和類別，目標是在速度和準確率之間找平衡。</p>
+    <p>做法是把 448×448 的畫面切成 <strong>S×S 的網格</strong>，YOLO v1 用 7×7。標註框的<strong>中心點落在哪一格，就由那一格負責</strong>預測這個物體。小視想：「就像把果園分成 49 塊，每塊派一個人，蘋果的中心在誰的地盤就歸誰。」</p>
+
+    <h4>場景 2｜每一格要交什麼</h4>
+    <p>每一格預測 <strong>B = 2</strong> 個框，每個框 5 個值：\((x,y,w,h)\) 和一個 <strong>confidence</strong>。\((x,y)\) 是框中心在這一格裡的相對位置（0～1），\((w,h)\) 是相對整張圖的比例。confidence 代表「這裡有物體，而且框得準」，訓練目標是 \(\Pr(\text{Object})\times\text{IoU}\)。</p>
+    <p>另外每一格還有<strong>一組</strong>類別條件機率，例如 \(\Pr(\text{Dog}\mid\text{Object})\)，不管 B 是多少都只有一組。小視算輸出大小：PASCAL VOC 有 C = 20 類，每格 \(2\times5+20=30\) 個數，整張 <strong>7×7×30</strong>，正好是最後 FC 1470 個數 reshape 回來的。候選框一共 \(7\times7\times2=98\) 個，大部分 confidence 都很低。</p>
+
+    <h4>場景 3｜兩個框都說是狗</h4>
+    <p>負責狗的那一格，Box 1 的 confidence 0.9、Box 2 只有 0.1，類別機率 Dog 最高是 0.8。小視問：「兩個框都拿到 Dog = 0.8，要留哪一個？」</p>
+    <p>答案是把兩者相乘：<strong>class score = 框的 confidence × 該格的類別機率</strong>。Box 1 的 Dog 是 \(0.9\times0.8=0.72\)，Box 2 是 \(0.1\times0.8=0.08\)。門檻設 0.2，只留下 Box 1 的 Dog。整張圖有 \(98\times20=1960\) 個分數，低於門檻的都刪掉；鄰近的格子還是可能重複框到同一隻狗，所以最後再做一次 <strong>NMS</strong>。</p>
+
+    <h4>場景 4｜訓練：誰要負責</h4>
+    <p>阿明問：「標註只是一張物體清單，怎麼和 7×7×30 對答案？」小視整理：</p>
+    <ul>
+      <li>狗的中心落在哪一格，那格是<strong>正樣本</strong>，其他 48 格是負樣本。那格的類別目標是 Dog = 1、其他 0。</li>
+      <li>那格的 2 個預測框裡，和標註框 IoU 較高的是「負責的框」：座標往標註框靠近，confidence 目標 = IoU。另一個框 confidence 目標 = 0，座標不調。</li>
+      <li>沒有物體的格子，框的 confidence 目標都是 0，類別和座標都不訓練。</li>
+    </ul>
+    <p>所以 <strong>loss 由三部分加總</strong>：Localization（只算負責的框）、Confidence（負責的框目標 IoU、其他框目標 0）、Classification（只算有物體中心的格子）。</p>
+
+    <h4>場景 5｜一群麻雀飛過來</h4>
+    <p>YOLO 跑到 <strong>45 FPS</strong>，看整張圖所以很少把背景當成物體。可是一群麻雀飛過，擠在同一格裡，YOLO 最多只能給 2 個框、一組類別，大部分漏掉了。定位也不夠細，因為特徵經過多次下採樣後很粗糙。</p>
+    <p>小視找到 <strong>SSD（Single Shot Detector）</strong>：同樣一次前向傳遞，但從 <strong>6 個不同大小的特徵圖</strong>輸出預測。淺層的大特徵圖格子小，配小的 <strong>default box</strong>，負責小物體；深層的小特徵圖格子大，負責大物體。</p>
+    <p>小視算第 4 個偵測器：5×5×256 的特徵圖，每個位置 3 個 default box，共 \(5\times5\times3=75\) 個。位置分支輸出 \(3\times4=12\) 個通道（相對 default box 的偏移），信心分支輸出 \(3\times21=63\) 個通道（20 類 + 背景，經 softmax）。和 YOLO 不同，<strong>每個框都有自己的類別機率</strong>，背景直接當成一類。</p>
+    <p>訓練時絕大多數 default box 都是背景。小視用 <strong>hard negative mining</strong>：負樣本只留 loss 最高的那些，正負比例維持 1:3。例如 10 個正樣本，就只留 30 個最難的負樣本。</p>
+
+    <h4>場景 6｜YOLOv3：三種尺度、資料挑出來的 anchor</h4>
+    <p>YOLO 也改版了。<strong>YOLOv3</strong> 在 3 個尺度預測（416×416 輸入）：13×13 負責大物體、26×26 中物體、52×52 小物體，融合方式類似 <strong>FPN（Feature Pyramid Network）</strong>，因為深層語意強但位置粗、淺層位置細但語意弱，單一層無法兼顧。</p>
+    <p>它的 anchor 不是人工設計，而是用 <strong>k-means</strong> 對 COCO 標註框的寬高聚類，得到 9 種，每個尺度分 3 個。小視拿一顆 100×80 的蘋果比形狀：和 (116, 90) 的 IoU 最高（約 0.766），所以由 13×13 那一層、這個 anchor 負責。這裡的 IoU <strong>只比形狀、不含位置</strong>。</p>
+    <p>輸出也變了：類別改成<strong>每個 anchor 一組</strong>，13×13 這層是 \(13\times13\times3\times(5+80)=13\times13\times255\)。三層加起來 \((13^2+26^2+52^2)\times3=10{,}647\) 個框，v1 只有 98 個。分類改用多個獨立的 <strong>Sigmoid</strong>，一個物體可以同時是「人」和「女性」。</p>
+
+    <h4>場景 7｜資源有限的果園：EfficientDet</h4>
+    <p>阿明說農會的電腦很舊。小視找到 Google 的 <strong>EfficientDet</strong>：骨幹用 C4 的 EfficientNet，並把 compound scaling 擴展到整個偵測器，一個係數 \(\phi\) 同時放大輸入解析度、骨幹、BiFPN 和預測網路，從 D0（最小最快）到 D7（最大最準）。</p>
+    <p>它的特徵融合是 <strong>BiFPN</strong>：<strong>雙向</strong>連接，而且每個輸入乘上<strong>可學習的權重</strong>再相加，讓網路自己學哪個尺度比較重要。小視試算：兩個輸入 0.6 和 0.9，權重 2 和 1，加權平均是 \((2\times0.6+1\times0.9)/3=0.7\)；FPN 直接相加則是 1.5，分不出誰重要。</p>
+    <p>不過小視實測發現：FLOPs 很低不代表在 GPU 上真的快。depthwise 卷積每讀一筆資料只算很少，GPU 大多時間在搬資料；BiFPN 又有很多小步驟要依序執行。</p>
+
+    <h4>場景 8｜把圖切成單字：ViT</h4>
+    <p>小視聽說 NLP 的 <strong>Transformer</strong> 也能看圖。它用 <strong>self-attention</strong> 計算每一對詞之間的關係，像「She poured water from the pitcher to the cup until it was full」，it 指杯子；換成 empty，it 就指水罐。RNN／LSTM 一個字一個字往前讀，看不到 it 後面的字。</p>
+    <p><strong>Vision Transformer（ViT）</strong>把 224×224 的圖切成 16×16 的 patch：每邊 \(224\div16=14\) 塊，共 196 個；每塊攤平是 \(16\times16\times3=768\) 個數，經線性投影成 patch embedding，就像一個詞。前面加一個可學習的 <strong>[class] token</strong>，再加位置嵌入，共 197 個 token 送進 Transformer encoder。</p>
+    <p>小視比較感受野：3×3 卷積每層只多看 2 個像素，要看到 224 寬大約要堆 112 層；self-attention 第一層就能看整張圖。但 ViT 沒有 CNN 的局部性、平移不變性假設，<strong>要很多資料</strong>：只用 ImageNet-1k 不如 ResNet，到 JFT-300M 才超越。</p>
+
+    <h4>場景 9｜不要 anchor、不要 NMS：DETR</h4>
+    <p>最後一站是 2020 年的 <strong>DETR（Detection Transformer）</strong>。它把偵測看成<strong>集合預測</strong>：CNN 骨幹 + Transformer encoder-decoder，用 100 個可學習的 <strong>object queries</strong>，每個 query 輸出一個類別和框，多的輸出 no object。每個物體只對應一個預測，所以<strong>不需要 NMS、也不需要 anchor</strong>。</p>
+    <p>訓練時要決定哪個預測對哪個標註，用<strong>匈牙利演算法（Hungarian Algorithm）</strong>找整體成本最低的一對一配對。小視拿講義的 4×4 成本矩陣試：貪婪法先挑最小的 1（標註 4–預測 4），最後總成本至少 26；最佳解是 \(8+7+3+6=24\)，標註 4 反而沒拿到最便宜的預測 4，犧牲局部換全域最佳。</p>
+    <p>代價是<strong>收斂慢</strong>（約 500 個 epoch，Faster R-CNN 約 36 個）、小物體較弱（只用 1/32 的特徵圖）、self-attention 計算量和像素數平方成正比。</p>
+
+    <h4>場景 10｜阿明追問：框還不夠</h4>
+    <p>阿明拿著小視框好的照片：「框是框到了，但我想知道每顆蘋果被蟲咬的<strong>那一塊</strong>有多大，框裡還包著葉子和天空。」小視想：「那就不能只畫框，要替<strong>每一個像素</strong>標類別。」（→ C7）</p>
+
+    <h4>小視的筆記本｜本集學到的判斷法</h4>
+    <ul>
+      <li><strong>YOLO v1 輸出</strong>：\(S\times S\times(B\times5+C)\) = 7×7×30；98 個框；class score = confidence × 類別機率 → 門檻 → NMS。</li>
+      <li><strong>誰負責</strong>：v1 看中心所在格 ＋ 預測框 IoU；SSD 看 default box 與標註 IoU &gt; 0.5；v3 看中心所在格 ＋ anchor 形狀 IoU。</li>
+      <li><strong>小物體</strong>：v1 弱（每格 2 框、一組類別）→ SSD 多尺度 → YOLOv3 三尺度（類 FPN）。</li>
+      <li><strong>SSD 偵測頭</strong>：位置 4k、信心 k(C+1)；hard negative mining 1:3。</li>
+      <li><strong>特徵融合</strong>：FPN 單向相加 → PANet 雙向相加 → BiFPN 雙向加權 ＋ 跳接。</li>
+      <li><strong>Transformer</strong>：ViT 切 patch、全域感受野、要大量資料；DETR 集合預測 ＋ 匈牙利配對，無 NMS、無 anchor，但收斂慢。</li>
+    </ul>
+    <p class="story-note">故事是幫助記憶的改寫，細節與數字以下方筆記為準。<span class="tag add">補充</span></p>
+  </div>
+
+  <h2 id="qa">❓ 問答閱讀筆記</h2>
+  <div class="qa">
+    <p class="qa-lead">依講義順序，把本章用「問題 → 答案」整理一次，答案長度以能直接寫在考卷上為準，老師的關鍵字用粗體。點問題看答案，先自己想再打開。</p>
+
+    <h4>YOLO（2.1～2.5）</h4>
+    <details class="qa-item"><summary>Q1. YOLO 的核心想法是什麼？和 R-CNN 家族有什麼不同？</summary><div>
+      <p>YOLO（You Only Look Once，2015）是 <strong>single-stage detector</strong>，<strong>一次 forward 就同時預測位置與類別</strong>，不需要先產生候選區域。R-CNN 家族表現好但速度是大問題，YOLO 希望找到<strong>速度和準確率之間的平衡</strong>。做法是把影像切成 <strong>S×S 網格</strong>（v1 為 7×7），標註框<strong>中心點落在哪個 cell，就由該 cell 負責</strong>預測這個物體。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q2. YOLO v1 的輸出張量為什麼是 7×7×30？</summary><div>
+      <ul>
+        <li>每個 cell 預測 <strong>B = 2</strong> 個框，每個框 5 個值 \((x,y,w,h,\text{confidence})\)。</li>
+        <li>每個 cell 另有 <strong>C 個類別條件機率</strong>（只有一組，和 B 無關）。</li>
+        <li>輸出維度 \(S\times S\times(B\times5+C)\)；PASCAL VOC 中 S = 7、B = 2、C = 20 → \(7\times7\times(10+20)=7\times7\times30\)。</li>
+      </ul>
+      <p>\((x,y)\)：框中心在該 cell 內的相對位置（0～1）；\((w,h)\)：相對整張影像的比例；confidence 的訓練目標是 \(\Pr(\text{Object})\times\text{IoU}\)。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q3. YOLO 怎麼從輸出得到最後的偵測結果？</summary><div>
+      <ol>
+        <li>每個框的 <strong>class score = 該框的 confidence × 該 cell 的類別機率</strong>（98 個框 × 20 類 = 1960 個分數）。</li>
+        <li>分數<strong>低於 threshold</strong> 的刪除。</li>
+        <li>同一物體仍可能被相鄰 cell 重複框到 → <strong>NMS</strong>。</li>
+      </ol>
+      <p>例（講義）：Box 1 confidence 0.9、Box 2 0.1、Dog 機率 0.8 → Dog 分數 0.72、0.08；門檻 0.2 → 只留 Box 1 的 Dog。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q4. YOLO 訓練時怎麼分配正負樣本？Loss 由哪三部分組成？</summary><div>
+      <ul>
+        <li>標註框中心所在的 cell 是正樣本，其他 48 個是負樣本；類別目標為 one-hot（Dog = 1）。</li>
+        <li>該 cell 的 2 個預測框中，與標註框 <strong>IoU 較高的負責</strong>：座標往標註靠近、<strong>confidence 目標 = IoU</strong>；另一框 confidence 目標 0、座標不調。</li>
+        <li>無物體 cell 的框 confidence 目標 0，類別與座標都不訓練。</li>
+      </ul>
+      <p>Loss = <strong>Localization loss</strong>（只算負責的框）＋ <strong>Confidence loss</strong>（負責的框目標 IoU，其他框目標 0）＋ <strong>Classification loss</strong>（只算物體中心所在的 cell）。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q5. YOLO v1 的優點與限制？</summary><div>
+      <ul>
+        <li>優點：<strong>速度快（45 FPS）</strong>可即時；<strong>End-to-end</strong> 單一網路訓練；看整張圖，<strong>背景誤判少</strong>。</li>
+        <li>限制：mAP 不如 Fast／Faster R-CNN；<strong>定位不夠精準</strong>（直接回歸座標、特徵多次下採樣較粗糙）；<strong>不擅長密集的小物體</strong>（每個 cell 只有一組類別機率、最多兩個框，例如鳥群）。</li>
+      </ul>
+    </div></details>
+
+    <h4>SSD（2.6～2.8）</h4>
+    <details class="qa-item"><summary>Q6. SSD 的結構？為什麼用不同大小的特徵圖預測？</summary><div>
+      <p>SSD 由 <strong>Feature Map Extractor</strong>（論文用 VGG16）和<strong>額外的卷積層 ＋ 偵測頭</strong>組成，<strong>從 6 個不同大小的特徵圖輸出預測</strong>，合併後做 NMS。</p>
+      <p><strong>淺層大特徵圖</strong>（如 8×8）格子小，配小的 default box，<strong>負責小物體</strong>；<strong>深層小特徵圖</strong>（如 4×4）格子大，配大的 default box，<strong>負責大物體</strong>；每個位置再搭配不同長寬比。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q7. SSD 的 default box 與偵測頭輸出怎麼算？和 YOLO 有何差異？</summary><div>
+      <p>Default box 是<strong>事先設定好的固定框</strong>（不是網路提出的）。以 5×5×256 特徵圖、每位置 3 個框為例：共 \(5\times5\times3=75\) 個；localization 3×3 卷積輸出 \(5\times5\times12\)（3 框 × 4 偏移量 dx, dy, dw, dh）；confidence 輸出 \(5\times5\times63\)（3 框 × 21 類，含背景，經 softmax）。</p>
+      <p>和 YOLO 的差異：<strong>每個框有自己的一組類別機率</strong>；<strong>背景直接當一個類別</strong>，不需另外的 confidence；預測<strong>相對 default box 的偏移量</strong>，比直接預測座標容易學準。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q8. SSD 怎麼訓練？什麼是 hard negative mining？SSD 的優缺點？</summary><div>
+      <ul>
+        <li>正樣本：與標註框 IoU 最高的 default box，以及所有 <strong>IoU &gt; 0.5</strong> 的 default box；其餘為負樣本（背景）。</li>
+        <li><strong>Hard negative mining</strong>：負樣本只保留 <strong>loss 最高</strong>的部分，<strong>正負比例 1:3</strong>，解決正負樣本不平衡。</li>
+        <li>Loss = localization（<strong>Smooth L1</strong>）＋ confidence（<strong>softmax cross-entropy</strong>）。</li>
+        <li>優點：速度快、多尺度使 mAP 在當時超越 YOLO 與 Faster R-CNN、端到端。限制：小物體仍不理想（conv4_3 位置太淺、語意不足）、預設框需手動設計、正負樣本不平衡。</li>
+      </ul>
+    </div></details>
+
+    <h4>YOLOv3（2.9）</h4>
+    <details class="qa-item"><summary>Q9. YOLOv3 針對 v1 做了哪三項改進？</summary><div>
+      <ol>
+        <li><strong>多尺度預測（類似 FPN）</strong>：在 13×13（大）、26×26（中）、52×52（小）三種特徵圖預測（416×416 輸入），改善小物體偵測。</li>
+        <li><strong>Darknet-53</strong>：53 層卷積、含殘差連接的骨幹。</li>
+        <li><strong>Anchor box 與 multi-label 分類</strong>：每個 anchor 有自己的類別預測；改用多個獨立 <strong>Sigmoid</strong>，允許一個物體有多個標籤。</li>
+      </ol>
+      <p>為什麼要多尺度：最後一層<strong>語意豐富但空間資訊少</strong>，小物體容易漏；偵測小物體需要高解析度、辨認需要高語意，<strong>單一層無法兼顧</strong>。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q10. YOLOv3 的 anchor 怎麼來？訓練時怎麼決定誰負責物體？輸出維度？</summary><div>
+      <ul>
+        <li>以 <strong>k-means</strong> 對 COCO 標註框寬高聚類出 9 種，每個尺度 3 個；<strong>由資料聚類得出，不需人工設計</strong>。</li>
+        <li>分配：先用 IoU 比較標註框和 anchor 的<strong>寬高（只比形狀、不含位置）</strong>找最接近的 anchor（決定尺度），再依物體中心決定 cell；每個物體只由一個預測負責。</li>
+        <li>輸出：每個尺度 \(S\times S\times B\times(5+C)\)，13×13 為 \(13\times13\times3\times85=13\times13\times255\)。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：100×80 的物體和 (116, 90) 的形狀 IoU ≈ 0.766 最高 → 由 13×13 層負責；三層合計 \((13^2+26^2+52^2)\times3=10{,}647\) 個預測框。</p>
+      </div>
+    </div></details>
+
+    <h4>EfficientDet（2.10）</h4>
+    <details class="qa-item"><summary>Q11. EfficientDet 要解決哪兩個問題？BiFPN 改良了什麼？</summary><div>
+      <ul>
+        <li><strong>Efficient multi-scale feature fusion</strong>：FPN 直接相加、不分重要性，但不同解析度的貢獻不同。</li>
+        <li><strong>Model scaling</strong>：多數偵測器只加大骨幹或解析度，但特徵融合網路與預測網路的大小也影響準確率與效率。</li>
+      </ul>
+      <p>BiFPN 兩方面改良：<strong>雙向的連接方式</strong>（以 PANet 為基礎，移除只有一個輸入的節點、加入同層跳接、雙向結構當成一層重複堆疊）與<strong>加權的融合方式</strong>（每個輸入乘<strong>可學習的權重</strong>再相加）。並用一個係數 \(\phi\) 做 compound scaling，從 D0 到 D7。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q12. EfficientDet 的計算量低，為什麼在 GPU 上不一定快？</summary><div>
+      <p>GPU 擅長大量、密集的矩陣運算。<strong>depthwise 卷積每讀一筆資料只做很少計算</strong>，GPU 大部分時間花在搬資料；<strong>BiFPN 有許多小型融合節點</strong>又重複堆疊，產生大量必須依序執行的小步驟，每一步都有啟動開銷。所以 <strong>FLOPs 低不代表實際速度快</strong>。</p>
+    </div></details>
+
+    <h4>Vision Transformer（2.11）</h4>
+    <details class="qa-item"><summary>Q13. Self-attention 解決 RNN／LSTM 的什麼問題？</summary><div>
+      <p>RNN、LSTM 以<strong>線性方式</strong>一個字一個字處理句子，<strong>無法考慮到後面的資訊</strong>。例：「…until it was full」的 it 指杯子，「…until it was empty」的 it 指水罐，要看到後面的字才知道。Transformer 用 <strong>self-attention</strong> 計算<strong>每一對詞之間的關係</strong>，讓模型關注非局部的特徵。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q14. ViT 如何把影像變成 Transformer 的輸入？</summary><div>
+      <p>以 ViT-Base/16（224×224）為例：</p>
+      <ol>
+        <li>切成 16×16 的 patch：每邊 \(224\div16=14\)，共 \(14\times14=196\) 個。</li>
+        <li>每個 patch 攤平成 \(16\times16\times3=768\) 個數值，經<strong>線性投影</strong>成 D 維的 <strong>patch embedding</strong>（相當於 NLP 的一個 token）。</li>
+        <li>序列最前面加可學習的 <strong>[class] token</strong>，最後用它的輸出分類。</li>
+        <li>加上<strong>位置嵌入</strong>（通常可學習），因為 self-attention 本身不考慮順序。</li>
+        <li>197 個 token 送入標準 Transformer encoder。</li>
+      </ol>
+    </div></details>
+
+    <details class="qa-item"><summary>Q15. ViT 和 CNN 在感受野與資料需求上有何不同？</summary><div>
+      <ul>
+        <li><strong>感受野</strong>：CNN（3×3 卷積）每多一層只擴大 2 個像素，要堆很多層才看到整張圖；<strong>Self-attention 從第一層就能和所有 patch 互動</strong>，感受野是整張圖。</li>
+        <li><strong>資料需求</strong>：CNN 天生帶有<strong>局部性</strong>與<strong>平移不變性</strong>兩個假設，省下學習負擔；ViT 沒有這些假設，彈性大但<strong>需要大量資料</strong>：只用 ImageNet-1k 不如 ResNet，ImageNet-21k 相當，JFT-300M 才超越；DeiT 改進訓練方法後只用 ImageNet-1k 也能表現良好。</li>
+      </ul>
+    </div></details>
+
+    <h4>DETR（2.12）</h4>
+    <details class="qa-item"><summary>Q16. DETR 的核心想法與架構？和 ViT 的嵌入有何不同？</summary><div>
+      <p>DETR（Facebook AI Research，2020）把物件偵測視為<strong>集合預測</strong>問題，直接輸出一組物體。架構：<strong>CNN 骨幹 ＋ Transformer encoder-decoder</strong>。</p>
+      <ul>
+        <li>和 ViT 不同：<strong>不切 patch</strong>，把 CNN 特徵圖上每個位置當 token；位置編碼用<strong>固定的二維正弦函數</strong>（ViT 是可學習的）。</li>
+        <li><strong>Object queries</strong>：可學習的嵌入向量，數量固定（通常 100）；query 之間的 self-attention 協調誰負責哪個物體，cross-attention 到影像特徵上找物體；每個 query 經 FFN 輸出一個類別與框，多的輸出 <strong>no object</strong>。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q17. DETR 為什麼不需要 NMS？匈牙利演算法在哪裡使用？</summary><div>
+      <p><strong>集合預測</strong>：每個物體只對應一個預測，所以不需要 NMS。訓練時用<strong>匈牙利演算法</strong>找<strong>整體配對成本最低的一對一配對</strong>，讓每個標註物件只對應一個預測，其餘學習輸出「沒有物體」。它<strong>只在訓練時使用</strong>，位於 decoder 輸出之後、計算 loss 之前。</p>
+      <p>例（講義）：最佳配對 標註1–預測4、標註2–預測1、標註3–預測3、標註4–預測2，總成本 8 + 7 + 3 + 6 = 24；貪婪法先選 1（標註4–預測4），總成本至少 26。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q18. DETR 的優缺點？</summary><div>
+      <ul>
+        <li>優點：<strong>端對端</strong>（不需 NMS 等人工後處理）、<strong>不依賴 anchor</strong>、<strong>全域注意力</strong>（大物體表現明顯較佳）。</li>
+        <li>缺點：<strong>收斂慢</strong>（約 500 epoch，Faster R-CNN 約 36；一對一配對讓正樣本少、訓練訊號稀疏，attention 一開始平均分散）；<strong>小物體較弱</strong>（只用 1/32 的特徵圖）；<strong>計算量高</strong>（encoder self-attention 與特徵圖像素數平方成正比，無法像 FPN 用高解析度多尺度特徵）。</li>
+      </ul>
+    </div></details>
+  </div>
+
+  <h2 id="summary">1. 本章重點摘要</h2>
+  <p>Part 2 介紹<strong>單階段</strong>偵測器與 Transformer。<strong>YOLO v1</strong> 把影像切成 7×7 網格，中心落在哪格就由那格負責；每格預測 2 個框（x, y, w, h, confidence）與一組 20 類機率，輸出 7×7×30；class score = confidence × 類別機率，門檻過濾後做 NMS。它很快（45 FPS），但定位粗、密集小物體容易漏。</p>
+  <p><strong>SSD</strong> 從 6 個不同尺度的特徵圖、搭配人工設計的 default box 預測，每個框有自己的類別機率（背景當一類），用 hard negative mining（1:3）處理正負不平衡。<strong>YOLOv3</strong> 改在 13／26／52 三個尺度預測（類 FPN）、用 k-means 聚類的 anchor、Darknet-53 與獨立 Sigmoid 的多標籤分類。<strong>EfficientDet</strong> 以 EfficientNet 為骨幹，用加權雙向的 <strong>BiFPN</strong> 融合特徵，並以 compound scaling 產生 D0～D7。</p>
+  <p><strong>ViT</strong> 把影像切成 16×16 patch 當 token，加 [class] token 與位置嵌入送入 Transformer，感受野從第一層就是全圖，但需要大量資料。<strong>DETR</strong> 用 CNN ＋ Transformer encoder-decoder 和 object queries 做集合預測，訓練時以匈牙利演算法一對一配對，不需 anchor 與 NMS，但收斂慢、小物體弱、計算量高。</p>
+
+  <h2 id="outline">2. 章節大綱</h2>
+
+  <h3>2.1 YOLO：把影像切成網格</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：R-CNN 家族準但慢，YOLO 希望在<strong>速度和準確率之間找到平衡</strong>。</p>
+    <p><strong>✅ 效果</strong>：single-stage，<strong>一次 forward 同時預測位置與類別</strong>；由物體中心所在的 cell 負責預測該物體。</p>
+  </div>
+  <ul>
+    <li>YOLO v1 在 2015 年被提出；是 <strong>single-stage detector</strong>，一次 forward 就同時預測位置與類別</li>
+    <li>R-CNNs 家族表現很好，但執行速度是一個大問題；YOLO 希望找到速度和準確率之間的平衡</li>
+    <li><strong>Split Image into Grid</strong>：將影像切成 <strong>S × S</strong> 的網格，YOLO v1 使用 <strong>7 × 7</strong>
+      <ul><li>訓練時，物體標註框的<strong>中心點落在哪個 cell，就由該 cell 負責</strong>學習預測這個物體（正樣本）</li></ul>
+    </li>
+    <li><strong>Each Cell Gives B Boxes</strong>：每個 cell 預測 B 個 bounding box（YOLO v1 中 <strong>B = 2</strong>）
+      <ul>
+        <li>每個 box 包含 \((x,y,w,h)\) 與一個 confidence</li>
+        <li>\((x,y)\)：box 中心在該 cell 內的相對位置（0～1，以 cell 左上角為原點）</li>
+        <li>\((w,h)\)：box 寬高相對於整張影像的比例（0～1）</li>
+        <li><strong>Confidence</strong>：網路對「這裡有物體，而且框得準」的信心；訓練目標 \(\Pr(\text{Object})\times\text{IoU}(\text{truth},\text{pred})\)（後續在 loss function 使用）</li>
+      </ul>
+    </li>
+    <li><strong>Generate All Bounding Boxes</strong>：每個 cell 都輸出 B 個 box 及其 confidence，\(7\times7\times2=98\) 個候選框，大多數 confidence 很低</li>
+    <li><strong>Class Probability per Cell</strong>：每個 cell 輸出一組類別條件機率，例如 \(\Pr(\text{Dog}\mid\text{Object})\)
+      <ul>
+        <li>不論 B 是多少，<strong>每個 cell 只有一組類別機率</strong></li>
+        <li>每個 cell 只有一組類別機率、最多兩個框，中心落在同一格的物體容易漏偵測，例如擠在一起的小物體（如鳥群）</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：cell 內的相對座標 → 原圖座標 <span class="tag add">補充</span></h4>
+  <p>影像寬 \(W_{img}\)、cell 大小 \(W_{img}/S\)，負責的 cell 在第 \(r\) 列、第 \(c\) 欄（從 0 起算）：</p>
+  $$x_{abs}=(c+x)\cdot\frac{W_{img}}{S},\quad y_{abs}=(r+y)\cdot\frac{H_{img}}{S},\quad w_{abs}=w\cdot W_{img},\quad h_{abs}=h\cdot H_{img}$$
+  <ul>
+    <li>\((x,y)\) 是「在這格裡面的哪裡」，所以要加上格子的位置；\((w,h)\) 是相對整張圖，直接乘圖寬高</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把網路輸出的相對數字換回原圖上的框，才能畫出來、和標註比 IoU。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>算 confidence 的訓練目標 IoU、推論後做 NMS，都要先換回原圖座標。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：448×448、S = 7，狗由第 4 列第 3 欄的 cell 負責，Box 1 = (0.65, 0.60, 0.41, 0.56) <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>cell 大小</strong>：\(448\div7=64\) 像素。</li>
+      <li><strong>中心 x</strong>：\((3+0.65)\times64=233.6\)。
+        <span class="why">0.65 表示中心在這一格偏右的位置；先加上格子編號 3，再換成像素。</span></li>
+      <li><strong>中心 y</strong>：\((4+0.60)\times64=294.4\)。</li>
+      <li><strong>寬、高</strong>：\(0.41\times448\approx183.7\)、\(0.56\times448\approx250.9\)，相對整張圖，不受格子限制。</li>
+      <li><strong>結果</strong>：框的中心 (233.6, 294.4)、寬 183.7、高 250.9。框可以比 cell 大很多，只是「中心」必須在這格裡。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-yolo">
+    <p class="w-title">YOLO 網格：誰負責這隻狗？</p>
+    <p class="w-desc"><span class="tag add">補充</span>點一下畫面，把狗的中心移到那裡，看哪一格負責、相對座標是多少。預設中心在第 4 列第 3 欄、cell 內 (0.65, 0.60)。下方可調 S、B、C 看輸出張量大小；預設應為 <strong>7×7×30</strong>、98 個框、1,960 個分數。</p>
+    <div id="yo-svg"></div>
+    <div class="controls">
+      <label>S <input type="range" id="yo-s" min="3" max="13" step="1" value="7"> <span class="val" data-for="yo-s"></span></label>
+      <label>B <input type="range" id="yo-b" min="1" max="5" step="1" value="2"> <span class="val" data-for="yo-b"></span></label>
+      <label>C <select id="yo-c"><option value="20" selected>20（PASCAL VOC）</option><option value="80">80（COCO）</option></select></label>
+    </div>
+    <div class="readout" id="yo-out"></div>
+  </div>
+
+  <h3>2.2 輸出張量與網路架構</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：把「每格 B 個框 ＋ 一組類別機率」排成一個固定形狀的張量，一次輸出。</p>
+    <p><strong>✅ 效果</strong>：輸出 \(S\times S\times(B\times5+C)\)，PASCAL VOC 為 <strong>7×7×30</strong>；整個網路一次前向傳遞完成。</p>
+  </div>
+  <ul>
+    <li>每個 cell 輸出 B 個 box，每個 box 有 5 個值 (x, y, w, h, confidence)，加上 C 個類別機率</li>
+    <li>輸出維度為 <strong>\(S\times S\times(B\times5+C)\)</strong>；PASCAL VOC 中 S = 7、B = 2、C = 20，輸出為 <strong>7 × 7 × 30</strong></li>
+    <li>網路架構（講義圖）：448×448×3 輸入 → Conv 7×7×64 /2 → Maxpool → … → 7×7×1024
+      <ul>
+        <li>前 20 層卷積在 <strong>ImageNet 預訓練</strong></li>
+        <li>偵測用新增層：<strong>4 層卷積 ＋ 2 層全連接</strong>（FC 4096 → Dropout 0.5 → FC 1470 → reshape 成 7×7×30）</li>
+        <li><span class="tag add">補充</span>\(1470=7\times7\times30\)，最後的 FC 輸出就是整個張量攤平</li>
+      </ul>
+    </li>
+    <li>負責狗的 cell 的輸出向量（講義）：[0.9, 0.65, 0.60, 0.41, 0.56, 0.1, 0.40, 0.65, 0.20, 0.30, \(\Pr(c_1\mid\text{Object})\), …, \(\Pr(\text{Dog}\mid\text{Object})=0.8\), …]
+      <ul><li>前 5 個是 Box 1（confidence 0.9 與座標），接著 5 個是 Box 2（confidence 0.1），最後 20 個是類別機率 <span class="tag chk">待確認</span>講義把 confidence 放在每個框的第一個；論文是 (x, y, w, h, confidence) 的順序，順序本身不影響概念</li></ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：YOLO v1 輸出大小</h4>
+  $$\text{輸出}=S\times S\times(B\times5+C),\qquad \text{框數}=S\times S\times B,\qquad \text{class score 數}=S\times S\times B\times C$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出網路最後要輸出多少個數字、會產生多少候選框。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>2.3 的 class score 一共 \(98\times20=1960\) 個，由這裡算出。</li>
+      <li>和 2.9 YOLOv3 的 \(S\times S\times B\times(5+C)\) 對照：v3 把類別機率搬到每個 anchor 上。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：S = 7、B = 2、C = 20</p>
+    <ol>
+      <li><strong>每個框</strong>：x, y, w, h, confidence → 5 個數；B = 2 → \(2\times5=10\)。</li>
+      <li><strong>類別</strong>：每個 cell 只有一組 20 個類別機率（不乘 B）。
+        <span class="why">這就是 v1 的限制：同一格的兩個框只能共用一組類別，所以中心落在同一格的兩種物體無法同時被認出。</span></li>
+      <li><strong>每個 cell</strong>：\(10+20=30\)；整張 \(7\times7\times30=1470\) 個數，等於最後 FC 的輸出數。</li>
+      <li><strong>候選框</strong>：\(7\times7\times2=98\) 個；每個框對 20 類各有一個 class score → \(98\times20=1960\) 個分數。</li>
+    </ol>
+  </div>
+
+  <h3>2.3 Class Score、門檻與 NMS</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：同一格的兩個框都拿到同一組類別機率，要分出哪個框才是真的。</p>
+    <p><strong>✅ 效果</strong>：class score ＝ <strong>框的 confidence × 該 cell 的類別機率</strong>，低於門檻刪除，再用 NMS 去掉相鄰 cell 的重複框。</p>
+  </div>
+  <ul>
+    <li>講義例：Box 1 confidence 0.9、Box 2 confidence 0.1，類別機率 Dog 最高為 0.8 → 兩個框都拿到 Dog = 0.8，要留哪一個？</li>
+    <li><strong>Combining Box and Class Predictions</strong>：
+      <ul>
+        <li>每個框的 class score = 該框的 confidence × 該 cell 的類別機率</li>
+        <li>每個框對每個類別都會得到一個分數（98 個框 × 20 類 = 1960 個分數）</li>
+        <li>分數低於 threshold 的框會被刪除</li>
+      </ul>
+    </li>
+    <li><strong>Apply NMS</strong>：門檻過濾後，同一個物體仍可能被相鄰 cell 重複框到 → apply NMS（<a href="c6.html">C6-1 2.4</a>）</li>
+  </ul>
+
+  <h4 class="formula-head">公式：class-specific confidence score</h4>
+  $$\text{score}_{b,c}=\underbrace{\Pr(\text{Object})\cdot\text{IoU}}_{\text{框 }b\text{ 的 confidence}}\times\Pr(\text{Class}_c\mid\text{Object})=\Pr(\text{Class}_c)\cdot\text{IoU}$$
+  <ul>
+    <li>同時反映「這個類別的機率」與「框得多準」</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把「框的可信度」和「類別」合成一個分數，決定每個框要不要留下、算哪一類。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>這個分數就是 C6-1 評估時排序用的信心分數；NMS 也依它挑最高的框。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義負責狗的 cell，門檻 0.2</p>
+    <ol>
+      <li><strong>類別機率</strong>：Dog 0.8、Cat ≈ 0.145、Bike ≈ 0.045（Cat、Bike 由講義表格反推 <span class="tag add">補充</span>）。</li>
+      <li><strong>Box 1（0.9）</strong>：Dog \(0.9\times0.8=0.72\)、Cat \(0.9\times0.145\approx0.13\)、Bike \(0.9\times0.045\approx0.04\)。</li>
+      <li><strong>Box 2（0.1）</strong>：Dog \(0.1\times0.8=0.08\)、Cat ≈ 0.01、Bike ≈ 0.00。
+        <span class="why">類別機率一樣，差別完全來自框的 confidence。</span></li>
+      <li><strong>門檻 0.2</strong>：只有 Box 1 的 Dog（0.72）超過 → 只留下 Box 1 的 Dog。</li>
+      <li><strong>NMS</strong>：其他 cell 若也框到這隻狗，再用 NMS 刪掉重複的。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-score">
+    <p class="w-title">Class score ＝ confidence × 類別機率</p>
+    <p class="w-desc">講義的例子。拉動兩個框的 confidence 與門檻，看哪些分數留下。預設門檻 0.2 應只留下 <strong>Box 1 的 Dog（0.72）</strong>。</p>
+    <div class="controls">
+      <label>Box 1 confidence <input type="range" id="sc-c1" min="0" max="1" step="0.05" value="0.9"> <span class="val" data-for="sc-c1"></span></label>
+      <label>Box 2 confidence <input type="range" id="sc-c2" min="0" max="1" step="0.05" value="0.1"> <span class="val" data-for="sc-c2"></span></label>
+      <label>門檻 <input type="range" id="sc-t" min="0" max="0.8" step="0.05" value="0.2"> <span class="val" data-for="sc-t"></span></label>
+    </div>
+    <div class="table-wrap" id="sc-table"></div>
+    <div class="readout" id="sc-out"></div>
+  </div>
+
+  <h3>2.4 訓練 YOLO：標註轉成訓練目標與 Loss</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：資料集的標註是物體清單（類別 ＋ 框），要轉成 7×7×30 才能和輸出比對。</p>
+    <p><strong>✅ 效果</strong>：決定每個 cell、每個框該學什麼；loss 由 <strong>Localization、Confidence、Classification</strong> 三部分加總。</p>
+  </div>
+  <ul>
+    <li>標註框的中心落在哪個 cell，就由該 cell 負責；這個 cell 是正樣本，其他 48 個 cell 都是負樣本</li>
+    <li><strong>類別機率的訓練目標</strong>：負責的 cell，Dog = 1，其他類別 = 0（one-hot）</li>
+    <li><strong>選出負責的預測框</strong>：該 cell 有 2 個預測框，與標註框 <strong>IoU 較高</strong>的那個被指定為負責者</li>
+    <li><strong>調整兩個預測框</strong>：
+      <ul>
+        <li>負責的框：\(\Pr(\text{Object})=1\)，座標往標註框靠近，<strong>confidence 目標 = 1 × IoU = IoU</strong></li>
+        <li>另一個框：\(\Pr(\text{Object})=0\)，confidence 目標 = 0，座標不調整</li>
+      </ul>
+    </li>
+    <li><strong>沒有物體的 cell</strong>：框都不負責任何物體，confidence 目標 = 0；類別機率和座標都不訓練</li>
+    <li><strong>YOLO's Loss Functions</strong>（三部分加總）：
+      <ul>
+        <li>Localization loss：只計算負責的框，比較預測框與標註框的位置和大小</li>
+        <li>Confidence loss：負責的框目標為 IoU，其他框目標為 0</li>
+        <li>Classification loss：只計算物體中心所在的 cell，目標為 one-hot</li>
+      </ul>
+    </li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <tr><th>誰要算哪一項</th><th>Localization</th><th>Confidence</th><th>Classification</th></tr>
+      <tr><td>有物體 cell，負責的框</td><td>✓</td><td>✓ 目標 = IoU</td><td>✓（每個 cell 算一次）</td></tr>
+      <tr><td>有物體 cell，另一個框</td><td>✗</td><td>✓ 目標 = 0</td><td>（同上，以 cell 計）</td></tr>
+      <tr><td>無物體 cell 的框</td><td>✗</td><td>✓ 目標 = 0</td><td>✗</td></tr>
+    </table>
+  </div>
+  <ul>
+    <li><span class="tag add">補充</span>論文的 loss 對三項各加權：座標乘 \(\lambda_{coord}=5\)（框的位置很重要），無物體框的 confidence 乘 \(\lambda_{noobj}=0.5\)（無物體的框太多，避免淹沒有物體的訊號）；寬高取平方根再算誤差，讓小框的誤差比較被重視</li>
+  </ul>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：一張圖只有一隻狗，標註框和 Box 1、Box 2 的 IoU 分別是 0.7、0.3 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>負責的 cell</strong>：狗的中心在第 4 列第 3 欄 → 這格是正樣本，其他 48 格是負樣本。</li>
+      <li><strong>負責的框</strong>：Box 1 的 IoU 0.7 &gt; Box 2 的 0.3 → Box 1 負責。</li>
+      <li><strong>Box 1 的目標</strong>：座標 → 標註框的 (x, y, w, h)；confidence 目標 = 1 × 0.7 = 0.7。</li>
+      <li><strong>Box 2 的目標</strong>：confidence 目標 0，座標不計 loss。</li>
+      <li><strong>類別目標</strong>：這格 Dog = 1、其他 19 類 = 0。</li>
+      <li><strong>其他 48 格</strong>：96 個框的 confidence 目標都是 0；類別和座標不計 loss。
+        <span class="why">只有 1 個框要學「有物體」，97 個框要學「沒有」，這就是 \(\lambda_{noobj}\) 要調小的原因。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.5 YOLO 的效能與 Take Aways</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：整理 YOLO v1 的取捨。</p>
+    <p><strong>✅ 效果</strong>：<strong>速度快（45 FPS）、end-to-end、背景誤判少</strong>；但 mAP 較低、定位不精準、<strong>不擅長密集的小物體</strong>。</p>
+  </div>
+  <ul>
+    <li>優點
+      <ul>
+        <li><strong>速度快</strong>：45 FPS，可即時偵測</li>
+        <li><strong>End-to-end 訓練</strong>：單一網路一次完成所有預測，不像 R-CNN 需要分階段訓練候選區域、特徵擷取與分類器</li>
+        <li><strong>背景誤判少</strong>：預測時看整張圖的特徵，較不容易把背景誤判為物體（R-CNN 只看局部候選區域）</li>
+      </ul>
+    </li>
+    <li>限制
+      <ul>
+        <li>準確率（mAP）不如 Fast R-CNN 與 Faster R-CNN，後續版本已大幅改善</li>
+        <li><strong>定位不夠精準</strong>：直接回歸座標，且特徵經多次下採樣後較粗糙，對框的邊界掌握不精細</li>
+        <li><strong>不擅長密集的小物體</strong>：每個 cell 只有一組類別機率、最多兩個框，擠在一起的小物體（如鳥群）容易漏偵測</li>
+      </ul>
+    </li>
+    <li>YOLO's Performance（講義圖）：各方法的 mAP 與 FPS 比較，YOLO 是當時唯一同時有不錯 mAP 又達到即時的方法 <span class="tag chk">待確認</span>表格數字是圖片，無法擷取</li>
+  </ul>
+
+  <h3>2.6 SSD：多尺度特徵圖</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：兼顧 R-CNN 家族的準確率（Faster R-CNN 約 7 FPS 太慢）與 YOLO v1 的速度（小物體差、定位不準）。</p>
+    <p><strong>✅ 效果</strong>：一次 forward 完成定位與分類（Single Shot），並<strong>從 6 個不同大小的特徵圖預測</strong>，大小物體分工。</p>
+  </div>
+  <ul>
+    <li>R-CNN 家族準確率高，但速度慢，Faster R-CNN 約 7 FPS；YOLO v1 速度快，但小物體偵測差、定位不夠精準</li>
+    <li>SSD 同樣只需一次 forward 就完成定位與分類，因此稱為 <strong>Single Shot</strong></li>
+    <li>SSD 由兩個主要部分組成：
+      <ul>
+        <li><strong>Feature Map Extractor</strong>：抽取影像特徵，論文使用 VGG16，也可換成 ResNet 等骨幹網路</li>
+        <li><strong>額外的卷積層 ＋ 偵測頭</strong>：逐層縮小特徵圖，每一層都接一個偵測頭（detector &amp; classifier）輸出預測</li>
+      </ul>
+    </li>
+    <li>從 <strong>6 個不同大小的特徵圖</strong>輸出預測，所有預測合併後做 NMS，得到最終偵測結果</li>
+    <li><strong>用不同大小的特徵圖做預測</strong>：
+      <ul>
+        <li>淺層的大特徵圖（如 8×8）格子小，配小的 default box，負責<strong>小物體</strong>（例如貓）</li>
+        <li>深層的小特徵圖（如 4×4）格子大，配大的 default box，負責<strong>大物體</strong>（例如狗）</li>
+        <li>每個位置再搭配不同長寬比的 default box，涵蓋瘦高與寬扁的物體</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h3>2.7 Default Box 與偵測頭</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：在每個特徵圖位置放好固定的 default box，偵測頭只需預測「怎麼修正」和「是哪一類」。</p>
+    <p><strong>✅ 效果</strong>：每個框有<strong>自己的類別機率</strong>，背景當一類；預測<strong>相對 default box 的偏移量</strong>，比直接預測座標容易學準。</p>
+  </div>
+  <ul>
+    <li><strong>Default box 是事先設定好的固定框，不是網路提出的</strong></li>
+    <li>以 5×5 特徵圖為例，每個位置以格子中心為中心，產生 3 個 default box：
+      <ul>
+        <li>長寬比 1：168 × 168（紅）</li>
+        <li>長寬比 2：\(168\sqrt2\times168/\sqrt2\)（綠，寬扁）</li>
+        <li>長寬比 1/2：\(168/\sqrt2\times168\sqrt2\)（藍，瘦高）</li>
+        <li>共 \(5\times5\times3=75\) 個 default box</li>
+      </ul>
+    </li>
+    <li><strong>偵測頭：以第 4 個偵測器為例</strong>：輸入 5 × 5 × 256 的特徵圖，分成三條路徑
+      <ul>
+        <li>Default box generator：產生 75 個 default box</li>
+        <li>3×3 卷積（localization）：輸出 5 × 5 × <strong>12</strong>，12 = 3 個框 × 4 個位置修正值</li>
+        <li>3×3 卷積（confidence）：輸出 5 × 5 × <strong>63</strong>，63 = 3 個框 × 21 個類別分數</li>
+        <li>三者合併：用修正值調整 default box，並分類（softmax）與過濾</li>
+      </ul>
+    </li>
+    <li><strong>Localization and Confidence</strong>：
+      <ul>
+        <li>12 個通道分成 3 組，每組 4 個值 (dx, dy, dw, dh)，是相對於 default box 的偏移量</li>
+        <li>63 個通道分成 3 組，每組 21 個值，經 softmax 得到 20 類 + 背景的機率</li>
+      </ul>
+    </li>
+    <li><strong>與 YOLO 的差異</strong>：
+      <ul>
+        <li>每個框有自己的一組類別機率，不像 YOLO 一個 cell 只有一組</li>
+        <li>背景直接作為一個類別，不需要另外的 confidence</li>
+        <li>預測相對於 default box 的偏移量，比 YOLO 直接預測座標更容易學準</li>
+      </ul>
+    </li>
+    <li>每一層的 default box 數量與尺度不同，全部合起來就是 SSD 的所有預測框</li>
+  </ul>
+
+  <h4 class="formula-head">公式：SSD 偵測頭的通道數與 default box 尺寸</h4>
+  $$\text{框數}=n\times n\times k,\qquad \text{localization}=4k\ \text{通道},\qquad \text{confidence}=k\,(C+1)\ \text{通道}$$
+  $$\text{default box：}\ w=s\sqrt{a_r},\quad h=s/\sqrt{a_r}$$
+  <ul>
+    <li>\(n\times n\)：特徵圖大小；\(k\)：每個位置的 default box 數；\(C+1\)：類別數加背景</li>
+    <li>\(s\)：這一層的尺度（講義例 168）、\(a_r\)：長寬比（寬 ÷ 高）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出每個偵測頭要輸出多少通道、產生多少個框，以及每個 default box 的寬高。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>六層加總就是 SSD300 的 8,732 個 default box；正負樣本分配、hard negative mining 都在這些框上做（2.8）。</li>
+      <li>和 C6-1 的 RPN（2k、4k）對照：RPN 只分有沒有物件；SSD 直接分 C + 1 類。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：第 4 個偵測器，5×5×256、每位置 3 個框、20 類</p>
+    <ol>
+      <li><strong>default box 數</strong>：\(5\times5\times3=75\)。</li>
+      <li><strong>localization 通道</strong>：每框 4 個偏移量 → \(3\times4=12\)，輸出 5×5×12。</li>
+      <li><strong>confidence 通道</strong>：每框 20 類 ＋ 背景 = 21 個分數 → \(3\times21=63\)，輸出 5×5×63。
+        <span class="why">背景直接當第 21 類，所以 SSD 不需要 YOLO 那種另外的 confidence。</span></li>
+      <li><strong>三種長寬比的寬高</strong>：1 → 168×168；2 → \(168\sqrt2\approx237.6\) × \(168/\sqrt2\approx118.8\)（寬扁）；1/2 → 118.8 × 237.6（瘦高）。面積都是 \(168^2\)。</li>
+      <li><strong>SSD300 全部加總</strong> <span class="tag add">補充</span>：38²×4 ＋ 19²×6 ＋ 10²×6 ＋ 5²×6 ＋ 3²×4 ＋ 1²×4 = 5,776 ＋ 2,166 ＋ 600 ＋ 150 ＋ 36 ＋ 4 = <strong>8,732</strong> 個框。
+        <span class="why">論文在 5×5 這層用 6 個 default box；講義為了好畫只畫 3 個。</span></li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-ssd">
+    <p class="w-title">SSD 偵測頭計算器</p>
+    <p class="w-desc">預設是講義第 4 個偵測器：5×5、每位置 3 個框、20 類 ＋ 背景，應得 <strong>75 個框、localization 12、confidence 63</strong>。下面的表是 SSD300 六層的加總 <span class="tag add">補充</span>。</p>
+    <div class="controls">
+      <label>特徵圖 n <input type="range" id="ssd-n" min="1" max="38" step="1" value="5"> <span class="val" data-for="ssd-n"></span></label>
+      <label>每位置框數 k <input type="range" id="ssd-k" min="1" max="6" step="1" value="3"> <span class="val" data-for="ssd-k"></span></label>
+      <label>類別 C <select id="ssd-c"><option value="20" selected>20（VOC）</option><option value="80">80（COCO）</option></select></label>
+    </div>
+    <div id="ssd-svg"></div>
+    <div class="readout" id="ssd-out"></div>
+    <div class="table-wrap" id="ssd-table"></div>
+  </div>
+
+  <h3>2.8 SSD 的訓練與 Take Aways</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：決定哪些 default box 是正樣本，並處理絕大多數框都是背景的<strong>正負樣本不平衡</strong>。</p>
+    <p><strong>✅ 效果</strong>：IoU &gt; 0.5 為正樣本；<strong>hard negative mining</strong> 只留最難的負樣本，正負 1:3。</p>
+  </div>
+  <ul>
+    <li><strong>正樣本</strong>：與標註框 IoU 最高的 default box，以及所有與標註框 <strong>IoU &gt; 0.5</strong> 的 default box</li>
+    <li><strong>負樣本</strong>：其餘 default box，標為背景</li>
+    <li><strong>Hard negative mining</strong>：負樣本只保留 <strong>loss 最高</strong>的部分，正負比例維持 <strong>1 : 3</strong></li>
+    <li><strong>Loss = localization loss（Smooth L1）＋ confidence loss（softmax cross-entropy）</strong></li>
+    <li>Take Aways：優點
+      <ul>
+        <li><strong>速度快</strong>：移除區域提議階段，單次傳播即可完成偵測，適合即時應用</li>
+        <li><strong>準確度高</strong>：透過多尺度特徵圖與預設框，mAP 在當時超越 YOLO 與 Faster R-CNN</li>
+        <li><strong>端到端訓練</strong>：整個模型是單一網路，訓練和推論都相對簡潔</li>
+      </ul>
+    </li>
+    <li>Take Aways：限制
+      <ul>
+        <li><strong>小物體偵測仍不理想</strong>：負責小物體的 conv4_3 解析度雖高，但位置太淺、語意資訊不足</li>
+        <li><strong>預設框需手動設計</strong>：尺寸、長寬比和數量都需要人工設定，對效能影響很大</li>
+        <li><strong>正負樣本不平衡</strong>：絕大多數預設框都是背景，需靠 hard negative mining 處理</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：Smooth L1 <span class="tag add">補充</span></h4>
+  $$\text{smooth}_{L1}(x)=\begin{cases}0.5x^2,&|x|&lt;1\\|x|-0.5,&\text{otherwise}\end{cases}$$
+  <ul>
+    <li>誤差小時像 L2（平滑、好微分），誤差大時像 L1（不會被離群值的平方放大）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：計算框的位置誤差，又不讓少數離得很遠的框主導整個 loss。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>Fast／Faster R-CNN 的框回歸也用 Smooth L1。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：Smooth L1 與 hard negative mining 的數字 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>誤差 0.4</strong>：\(|0.4|&lt;1\) → \(0.5\times0.4^2=0.08\)（L2 是 0.16）。</li>
+      <li><strong>誤差 3</strong>：→ \(3-0.5=2.5\)（L2 是 9，會被這個離群值主導）。</li>
+      <li><strong>hard negative mining</strong>：一張圖 10 個正樣本、8,000 多個背景框 → 依 confidence loss 由大到小排，只留前 \(10\times3=30\) 個負樣本計算 loss。
+        <span class="why">留下的是「最像物體的背景」，模型最需要學會分辨它們；簡單的背景再多也沒有資訊量，還會淹沒正樣本。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.9 YOLOv3</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：針對 v1 的限制（小物體、密集物體、每格一組類別）做改進。</p>
+    <p><strong>✅ 效果</strong>：<strong>多尺度預測</strong>（13／26／52，類似 FPN）、<strong>Darknet-53</strong>、<strong>anchor ＋ multi-label 分類</strong>。</p>
+  </div>
+  <ul>
+    <li>YOLOv3 針對 v1 的限制做了三項主要改進：
+      <ul>
+        <li><strong>多尺度預測（類似 FPN）</strong>：改善小物體偵測</li>
+        <li><strong>Darknet-53</strong>：53 層卷積、含殘差連接的骨幹網路，特徵擷取能力更強</li>
+        <li><strong>Anchor box 與 multi-label 分類</strong>：每個 anchor 有自己的類別預測，並允許一個物體有多個標籤</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4>為什麼需要多尺度？</h4>
+  <ul>
+    <li>v1 只用最後一層特徵圖預測，v2 也只做了有限的特徵融合
+      <ul>
+        <li>最後一層解析度低，雖有豐富的<strong>語意資訊</strong>（知道是什麼），但<strong>空間資訊</strong>較少（不確定在哪裡）</li>
+        <li>大物體表現不錯，小物體（例如遠處的行人）容易漏偵測</li>
+      </ul>
+    </li>
+    <li>YOLOv3 改在 <strong>3 個不同尺度</strong>上預測（以 416 × 416 輸入為例）：<strong>13 × 13 → 大型物體</strong>、<strong>26 × 26 → 中型物體</strong>、<strong>52 × 52 → 小型物體</strong></li>
+    <li><strong>解析度與語意的取捨</strong>：偵測小物體需要高解析度，辨認物體需要高語意，單一層無法兼顧</li>
+    <li><strong>YOLO、SSD 與 FPN 的比較</strong>（講義圖）：YOLO 只用最後一層；SSD 用多層但各層獨立預測，淺層缺語意；FPN 把深層的語意<strong>由上往下</strong>傳回淺層，每一層都兼具解析度與語意</li>
+    <li><strong>FPN 的融合方式</strong>：深層特徵上採樣 2 倍，和淺層（先過 1×1 卷積對齊通道）<strong>相加</strong>。Note：這張是原始 FPN，融合方式為相加；YOLOv3 採用類似結構，但改用<strong>串接</strong>融合</li>
+  </ul>
+
+  <h4>Anchor Boxes 的分配</h4>
+  <ul>
+    <li>以 <strong>k-means</strong> 對 COCO 資料集中標註框的寬與高聚類，得到 9 種常見的大小與形狀</li>
+    <li>依大小分配給三個尺度，每個尺度 3 個；與 SSD 的預設框類似，但<strong>尺寸由資料聚類得出，不需人工設計</strong></li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <tr><th>尺度</th><th>Anchor（寬, 高，以 416 × 416 輸入影像的像素為單位）</th><th>負責</th></tr>
+      <tr><td>52 × 52</td><td>(10, 13)、(16, 30)、(33, 23)</td><td>小物體</td></tr>
+      <tr><td>26 × 26</td><td>(30, 61)、(62, 45)、(59, 119)</td><td>中物體</td></tr>
+      <tr><td>13 × 13</td><td>(116, 90)、(156, 198)、(373, 326)</td><td>大物體</td></tr>
+    </table>
+  </div>
+  <ul>
+    <li><strong>訓練時的分配：誰負責這個物體？</strong>
+      <ul>
+        <li>每個物體只由一個預測負責：先用 IoU 比較標註框和 anchor 的<strong>寬高</strong>，找出形狀最接近的 anchor（決定尺度），再依物體中心決定 cell</li>
+        <li>這裡的 IoU <strong>只比較形狀，不含位置</strong>，和 SSD 不同</li>
+      </ul>
+    </li>
+    <li>與前面方法的對照：
+      <ul>
+        <li>YOLO v1 → 中心點所在 cell ＋ 預測框與標註框的 IoU</li>
+        <li>SSD → Default box 與標註框 IoU &gt; 0.5</li>
+        <li>YOLOv3 → 中心點所在 cell ＋ anchor 與標註框的 IoU</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：只比形狀的 IoU（中心對齊） <span class="tag add">補充</span></h4>
+  $$\text{IoU}_{shape}=\frac{\min(w,w_a)\cdot\min(h,h_a)}{w h+w_a h_a-\min(w,w_a)\cdot\min(h,h_a)}$$
+  <ul>
+    <li>把標註框和 anchor 的中心疊在一起，交集的寬高就是兩者寬高的較小值</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：決定一個物體該由 9 個 anchor 中的哪一個（也就是哪個尺度）負責。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>決定尺度後，再用物體中心決定 cell，訓練目標就填在那個 cell 的那個 anchor 上。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：一個 100 × 80 的物體 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>和 (116, 90)</strong>：交集 \(\min(100,116)\times\min(80,90)=100\times80=8{,}000\)；聯集 \(8{,}000+10{,}440-8{,}000=10{,}440\)；IoU ≈ 0.766。</li>
+      <li><strong>和 (62, 45)</strong>：交集 \(62\times45=2{,}790\)；聯集 \(8{,}000+2{,}790-2{,}790=8{,}000\)；IoU ≈ 0.349。</li>
+      <li><strong>和 (156, 198)</strong>：交集 \(100\times80=8{,}000\)；聯集 \(8{,}000+30{,}888-8{,}000=30{,}888\)；IoU ≈ 0.259。</li>
+      <li><strong>其他 6 個都更低</strong>，最大是 (116, 90) → 屬於 <strong>13 × 13</strong> 尺度。
+        <span class="why">先用形狀選尺度與 anchor，再看物體中心落在 13×13 的哪一格。</span></li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-v3">
+    <p class="w-title">YOLOv3：這個物體由哪個 anchor 負責？</p>
+    <p class="w-desc"><span class="tag add">補充</span>輸入物體的寬高（416×416 的像素），看它和 9 個 anchor 的形狀 IoU。預設 100 × 80 應選 <strong>(116, 90)、13 × 13</strong>。</p>
+    <div class="controls">
+      <label>物體寬 <input type="range" id="v3-w" min="5" max="400" step="1" value="100"> <span class="val" data-for="v3-w"></span></label>
+      <label>物體高 <input type="range" id="v3-h" min="5" max="400" step="1" value="80"> <span class="val" data-for="v3-h"></span></label>
+      <button class="btn" type="button" data-v3="20,25">遠處的行人 20×25</button>
+      <button class="btn" type="button" data-v3="300,280">近處的大卡車 300×280</button>
+    </div>
+    <div class="bars" id="v3-bars"></div>
+    <div class="readout" id="v3-out"></div>
+  </div>
+
+  <h4>預測綁定在 Anchor 上、Multi-Label Classification</h4>
+  <ul>
+    <li>自 v2 起，類別預測從<strong>每個 cell 一組</strong>改為<strong>每個 anchor 一組</strong>；解決了 v1 的限制：同一個 cell 可以預測不同類別的物體</li>
+    <li>輸出維度的變化（5 = 4 個座標 + 1 個 objectness）：
+      <ul>
+        <li>v1：\(S\times S\times(B\times5+C)=7\times7\times(2\times5+20)=7\times7\times30\)</li>
+        <li>v3：每個尺度 \(S\times S\times B\times(5+C)\)，以 13 × 13 為例 \(=13\times13\times3\times(5+80)=13\times13\times255\)</li>
+        <li>YOLO v1 是在 PASCAL VOC 上訓練和評估；YOLOv3 改用 COCO</li>
+      </ul>
+    </li>
+    <li><strong>Multi-Label Classification</strong>：
+      <ul>
+        <li>v1／v2 使用 <strong>Softmax</strong>：所有類別機率總和為 1，只能選出一個類別</li>
+        <li>v3 改用<strong>多個獨立的 Sigmoid</strong>：每個類別各自判斷是或否；允許一個物體同時有多個標籤，例如「人」與「女性」</li>
+        <li>在類別互斥的資料集（如 COCO）上差異不大，主要用於標籤有重疊的資料集</li>
+      </ul>
+    </li>
+    <li><strong>後續 YOLO 版本（延伸閱讀）Keywords</strong>：v4：Bag of Freebies／Bag of Specials；v5：PyTorch-native，實務上更容易使用（Ultralytics 開發）；v8：Anchor-Free、Decoupled Head（Ultralytics 開發）；v9：Programmable Gradient Information（PGI）、GELAN、資訊瓶頸；v10：NMS-free</li>
+  </ul>
+
+  <h4 class="formula-head">公式：YOLOv3 輸出與 Softmax vs Sigmoid</h4>
+  $$\text{每個尺度}=S\times S\times B\times(5+C),\qquad \text{總框數}=(13^2+26^2+52^2)\times3$$
+  $$\text{Softmax}_i=\frac{e^{z_i}}{\sum_j e^{z_j}}\ (\text{總和}=1),\qquad \sigma(z_i)=\frac{1}{1+e^{-z_i}}\ (\text{各自獨立})$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出 YOLOv3 每一層的輸出通道與總框數，並看出 Sigmoid 為什麼能多標籤。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>255 這個數字常出現在 YOLOv3 的程式碼裡（最後一層卷積的輸出通道）。</li>
+      <li>Sigmoid 與 Softmax 的差別在 <a href="c1.html">C1</a> 的激活函數與損失函數已經見過。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：YOLOv3（416×416、COCO 80 類）</p>
+    <ol>
+      <li><strong>每個 anchor 的數字</strong>：4 個座標 ＋ 1 個 objectness ＋ 80 個類別 = 85。</li>
+      <li><strong>每個位置</strong>：3 個 anchor → \(3\times85=255\) 個通道 → 13×13×255。</li>
+      <li><strong>三個尺度的框數</strong> <span class="tag add">補充</span>：\(13^2\times3=507\)、\(26^2\times3=2{,}028\)、\(52^2\times3=8{,}112\)，合計 10,647（v1 只有 98）。</li>
+      <li><strong>多標籤</strong> <span class="tag add">補充</span>：logits（人, 女性, 車）=（2, 1.5, −1）。Softmax → (0.604, 0.366, 0.030)，總和 1，只能挑「人」；Sigmoid → (0.881, 0.818, 0.269)，門檻 0.5 時「人」和「女性」都成立。
+        <span class="why">Softmax 讓類別互相搶機率；Sigmoid 每類各自是一個是非題。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.10 EfficientDet</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：建立一個<strong>可擴展</strong>的偵測架構，在各種運算資源限制下都兼顧準確率與效率。</p>
+    <p><strong>✅ 效果</strong>：<strong>BiFPN</strong>（雙向 ＋ 加權融合）與 <strong>compound scaling</strong>（D0～D7）；相同準確率下計算量遠低於同期方法，但 FLOPs 低不代表 GPU 上一定快。</p>
+  </div>
+  <ul>
+    <li>EfficientDet 由 Google 提出，和 SSD、YOLO 一樣是 <strong>single shot detector</strong></li>
+    <li>借用了 EfficientNet <strong>兩次</strong>：以 EfficientNet 作為骨幹網路，並把 compound scaling 的想法擴展到整個偵測器（<a href="c4.html">C4</a>）</li>
+    <li><strong>Highlights</strong>：研究人員試圖解決兩個問題
+      <ul>
+        <li><strong>Efficient multi-scale feature fusion</strong>：FPN 融合不同尺度的特徵時只是直接相加，沒有區分重要性，但不同解析度的特徵對輸出的貢獻並不相同</li>
+        <li><strong>Model scaling</strong>：多數偵測器只靠加大骨幹網路或輸入解析度來提升準確率，但特徵融合網路和預測網路的大小同樣會影響準確率與效率</li>
+      </ul>
+    </li>
+    <li><strong>BiFPN</strong> 從兩方面改良多尺度特徵融合：<strong>雙向的連接方式</strong>（決定特徵往哪裡流）、<strong>加權的融合方式</strong>（決定特徵怎麼合併）
+      <ul><li>\(P_i\) 代表下採樣 \(2^i\) 倍的特徵圖，例如 P3 為原圖的 1/8、P7 為 1/128</li></ul>
+    </li>
+    <li><strong>Why BiFPN</strong>：
+      <ul>
+        <li><strong>FPN</strong>：只有由深到淺的單向資訊流</li>
+        <li><strong>PANet</strong>：額外加入由淺到深的路徑，融合更完整，但計算量較大，且所有特徵都是直接相加（YOLOv4 使用的 PAN 即為此結構）</li>
+        <li><strong>NAS-FPN</strong>：用神經架構搜尋找出不規則的融合結構，再重複堆疊相同的區塊</li>
+        <li><strong>BiFPN</strong>：連接方式以 PANet 為基礎，<strong>移除只有一個輸入的節點、加入同層跳接、把雙向結構當成一層重複堆疊</strong>；融合方式是每個輸入<strong>乘上可學習的權重再相加</strong>，讓網路自己學出哪個來源比較重要</li>
+      </ul>
+    </li>
+    <li><strong>Prediction Net</strong>：輕量級的 CNN，分別產生 classification 與 bounding box
+      <ul>
+        <li>Class Prediction Head：依模型大小為 3 到 5 層 <strong>depthwise separable convolution</strong>，每層後接 Batch Normalization 與 Swish 激活函數；最後輸出每個 anchor 的類別預測</li>
+        <li>Box Regression Head：結構與 class prediction head 相同，最後輸出每個 anchor 的四個座標偏移量</li>
+        <li>和 YOLOv3、SSD 一樣，每個位置預設多個 anchor（3 種大小 × 3 種長寬比），推論後同樣需要 NMS</li>
+      </ul>
+    </li>
+    <li><strong>EfficientDet Version</strong>：一個係數 \(\phi\) 同時控制<strong>輸入解析度、骨幹網路、BiFPN 的寬度與層數、預測網路的層數</strong>；D0 最小最快，D7 最大最準，可依運算資源選擇；D7 與 D6 設定相同，只是輸入解析度更大</li>
+    <li><strong>Take Aways</strong>：
+      <ul>
+        <li>優點：BiFPN 以加權雙向融合，更有效地結合多尺度特徵；Compound scaling 提供從 D0 到 D7 一系列模型；相同準確率下，計算量遠低於同期方法</li>
+        <li>限制：<strong>計算量低不代表實際速度一定快</strong>，在 GPU 上的速度優勢不如 FLOPs 顯示的大
+          <ul>
+            <li>GPU 擅長一次處理大量、密集的矩陣運算；depthwise 卷積每讀一筆資料只做很少的計算，GPU 大部分時間花在搬資料，運算單元反而閒著</li>
+            <li>BiFPN 有許多小型融合節點，又重複堆疊好幾層，產生大量小步驟必須依序執行，每一步都有額外的啟動開銷</li>
+          </ul>
+        </li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：BiFPN 的加權融合與 EfficientDet 的縮放 <span class="tag add">補充</span></h4>
+  <p>講義只說「乘上可學習的權重再相加」，論文用的是 fast normalized fusion：</p>
+  $$O=\frac{\sum_i w_i\,I_i}{\epsilon+\sum_j w_j},\qquad w_i\ge0\ (\text{經過 ReLU})$$
+  <p>論文的縮放規則（\(\phi=0\sim7\)）：</p>
+  $$R_{input}=512+128\phi,\quad W_{bifpn}=64\cdot1.35^{\phi},\quad D_{bifpn}=3+\phi,\quad D_{head}=3+\lfloor\phi/3\rfloor$$
+  <ul>
+    <li>權重除以總和，相當於加權平均；權重可學，網路自己決定哪個尺度重要</li>
+    <li>公式是趨勢；論文表格的實際數值有取整與調整（例如寬度取 64、88、112、160…；D5、D6 輸入都是 1,280）。D7 和 D6 設定相同，只把輸入從 1,280 提高到 1,536（和講義一致）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：讓不同解析度的特徵依重要性融合，並用一個係數同時放大偵測器的每個部分。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>對照 C4 的 EfficientNet compound scaling：那裡放大深度、寬度、解析度；這裡多了 BiFPN 與預測網路。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：兩個輸入特徵值 0.6、0.9（例如 P6 與上採樣後的 P7） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>FPN（直接相加）</strong>：\(0.6+0.9=1.5\)，兩者一樣重要。</li>
+      <li><strong>BiFPN（權重 2、1，\(\epsilon\) 忽略）</strong>：\((2\times0.6+1\times0.9)\div(2+1)=2.1\div3=0.7\)。
+        <span class="why">網路學到 P6 比較重要，結果就偏向 0.6。</span></li>
+      <li><strong>權重學成 1、1</strong>：\((0.6+0.9)\div2=0.75\)，變成單純平均。</li>
+      <li><strong>D0 與 D3</strong>：\(\phi=0\) → 輸入 512、BiFPN 寬 64、3 層、預測網路 3 層；\(\phi=3\) → 輸入 \(512+384=896\)、寬 \(64\times1.35^3\approx157\)（論文取 160）、6 層、預測網路 4 層。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-eff">
+    <p class="w-title">EfficientDet：φ 一次放大整個偵測器</p>
+    <p class="w-desc"><span class="tag add">補充</span>拉動 φ 看論文的縮放規則；上方的加權融合可以改權重，比較 FPN 的直接相加。預設權重 (2, 1)、輸入 (0.6, 0.9) 應得 <strong>0.7</strong>。</p>
+    <div class="controls">
+      <label>w₁ <input type="range" id="ef-w1" min="0" max="3" step="0.5" value="2"> <span class="val" data-for="ef-w1"></span></label>
+      <label>w₂ <input type="range" id="ef-w2" min="0" max="3" step="0.5" value="1"> <span class="val" data-for="ef-w2"></span></label>
+      <label>φ <input type="range" id="ef-p" min="0" max="7" step="1" value="0"> <span class="val" data-for="ef-p"></span></label>
+    </div>
+    <div class="readout" id="ef-out"></div>
+  </div>
+
+  <h3>2.11 Vision Transformer（ViT）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：把 NLP 的 Transformer 用在影像上，用 <strong>self-attention</strong> 讓模型關注<strong>非局部</strong>的特徵。</p>
+    <p><strong>✅ 效果</strong>：感受野從第一層就是整張圖；但沒有 CNN 的歸納偏差，<strong>需要大量資料</strong>（或改進的訓練方法如 DeiT）。</p>
+  </div>
+  <ul>
+    <li>Transformer 在 2017 年著名論文《Attention is all you need》發表後在 NLP 中廣泛應用；Transformers use <strong>self-attention</strong>，讓模型可以關注非局部的特徵</li>
+    <li>In NLP, we use <strong>embeddings</strong> to represent the meaning of a word or a sentence</li>
+    <li><strong>RNN 和 LSTM 使用線性的方式</strong>處理一個句子
+      <ul>
+        <li>Sentence 1：She poured water from the pitcher to the cup until it was <strong>full</strong>.（她將水罐中的水倒入杯子，直至它滿了為止。）這裡的「it」是指<strong>杯子</strong></li>
+        <li>Sentence 2：…until it was <strong>empty</strong>.（…直至它空了為止。）這裡的「it」是指<strong>水罐</strong></li>
+        <li>RNN 和 LSTM <strong>無法考慮到「it」後面的資訊</strong></li>
+        <li>例：A dog ate the food because it was hungry，self-attention 把 it 和 dog 連起來</li>
+      </ul>
+    </li>
+    <li>In Transformer, we use self-attention to calculate the <strong>relationship between each pair of words</strong></li>
+  </ul>
+
+  <h4>ViT：把 Transformer 用在影像上</h4>
+  <ul>
+    <li>以 ViT-Base/16（輸入 224 × 224）為例：
+      <ul>
+        <li>將影像切成每塊 <strong>16 × 16 像素的 patch</strong>，每邊 224 ÷ 16 = 14 塊，共 14 × 14 = <strong>196 個</strong></li>
+        <li>每個 patch 攤平成 16 × 16 × 3 = <strong>768</strong> 個數值</li>
+        <li>經<strong>線性投影（linear projection）</strong>轉成固定維度 D 的向量，稱為 <strong>patch embedding</strong>；每個 patch 就相當於 NLP 中的一個詞（token）</li>
+        <li>在序列最前面加上一個可學習的 <strong>[class] token</strong>，最後用它的輸出做分類</li>
+        <li>加上<strong>位置嵌入（positional embedding，通常為可學習的參數）</strong>：self-attention 本身不考慮順序，需要另外告訴模型每個 patch 的位置</li>
+        <li>將這 <strong>197 個 token</strong> 的序列輸入標準的 Transformer encoder</li>
+      </ul>
+    </li>
+    <li>Transformer Encoder（講義圖，重複 L 次）：Embedded Patches → Norm → Multi-Head Attention → ＋（殘差）→ Norm → MLP → ＋（殘差）；最後 [class] token 的輸出經 MLP Head 分類（Bird、Ball、Car…）</li>
+  </ul>
+
+  <h4>ViT vs CNN：感受野與資料需求</h4>
+  <ul>
+    <li><strong>感受野（receptive field）</strong>：一個神經元能「看到」的輸入影像範圍
+      <ul>
+        <li>CNN（3 × 3 卷積）：每多一層，感受野只擴大 2 個像素，需要堆疊很多層才能看到整張圖</li>
+        <li>Self-attention：從第一層開始，每個 patch 就能與所有 patch 互動，感受野是整張圖</li>
+      </ul>
+    </li>
+    <li><strong>資料需求與預訓練</strong>：CNN 天生帶有兩個假設，等於預先幫模型省下學習負擔
+      <ul>
+        <li><strong>局部性</strong>：鄰近像素彼此相關</li>
+        <li><strong>平移不變性</strong>：物體換位置仍是同一個物體</li>
+      </ul>
+    </li>
+    <li>ViT 沒有這些假設，彈性較大，但必須全部從資料中學習，因此<strong>需要大量資料</strong>
+      <ul>
+        <li>只用 ImageNet-1k（約 130 萬張）訓練時，表現不如 ResNet</li>
+        <li>使用 ImageNet-21k（約 1400 萬張）時與 CNN 相當，使用 JFT-300M（約 3 億張）時才超越</li>
+        <li>後續研究（如 DeiT）改進了訓練方法，只用 ImageNet-1k 也能訓練出表現良好的 ViT</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：patch 數、token 數、感受野、attention 計算量</h4>
+  $$N=\frac{H}{P}\times\frac{W}{P},\qquad \text{每個 patch}=P\times P\times3,\qquad \text{token 數}=N+1$$
+  $$\text{CNN 感受野（}L\text{ 層 3×3、stride 1）}=1+2L,\qquad \text{self-attention 兩兩配對數}=(N+1)^2$$
+  <ul>
+    <li>\(P\)：patch 邊長（ViT-B/16 的 16）；+1 是 [class] token</li>
+    <li>感受野與 \((N+1)^2\) 兩條是 <span class="tag add">補充</span>：講義說「每多一層擴大 2 個像素」，起點是 1 個像素</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出 ViT 的輸入序列長度，並比較 CNN 與 self-attention 看到全圖的成本。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>DETR 的 encoder 也用 self-attention，計算量和 token 數平方成正比，這就是它不能用高解析度特徵圖的原因（2.12）。</li>
+      <li>C5 的 LoRA 例子用的就是 ViT-B。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：ViT-Base/16，輸入 224 × 224 × 3</p>
+    <ol>
+      <li><strong>每邊幾塊</strong>：\(224\div16=14\)；patch 數 \(14\times14=196\)。</li>
+      <li><strong>每塊攤平</strong>：\(16\times16\times3=768\) 個數值。
+        <span class="why">ViT-Base 的 D 剛好也是 768，線性投影是 768 → 768 的矩陣 <span class="tag add">補充</span>。</span></li>
+      <li><strong>加 [class] token</strong>：\(196+1=197\) 個 token，每個都加上位置嵌入。</li>
+      <li><strong>感受野</strong> <span class="tag add">補充</span>：3×3 卷積 \(L\) 層看到 \(1+2L\) 像素；要看到 224 → \(L\ge111.5\)，約 112 層。Self-attention：第 1 層就看到全部 197 個 token。</li>
+      <li><strong>代價</strong> <span class="tag add">補充</span>：每層 attention 要算 \(197^2=38{,}809\) 對關係；若 patch 改成 8×8，token 變 \(28^2+1=785\)，配對數變 616,225，約 16 倍。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-vit">
+    <p class="w-title">ViT：影像切成幾個 token？</p>
+    <p class="w-desc">預設 224 × 224、patch 16 應得 <strong>196 個 patch、每個 768 個數、197 個 token</strong>。</p>
+    <div class="controls">
+      <label>影像邊長 <select id="vit-i"><option value="224" selected>224</option><option value="384">384</option></select></label>
+      <label>patch 邊長 <select id="vit-p"><option value="8">8</option><option value="14">14</option><option value="16" selected>16</option><option value="32">32</option></select></label>
+    </div>
+    <div id="vit-svg"></div>
+    <div class="readout" id="vit-out"></div>
+  </div>
+
+  <h3>2.12 Detection Transformer（DETR）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：前面的偵測器都依賴 anchor 或網格分配正樣本，並以 NMS 去除重複框；DETR 改把偵測視為<strong>集合預測</strong>，直接輸出一組物體。</p>
+    <p><strong>✅ 效果</strong>：<strong>端對端、不需要 NMS、不依賴 anchor</strong>、全域注意力；但<strong>收斂慢</strong>、小物體較弱、計算量高。</p>
+  </div>
+  <ul>
+    <li>由 Facebook AI Research 於 2020 年提出；架構：<strong>CNN 骨幹網路 ＋ Transformer encoder-decoder</strong></li>
+    <li><strong>Image embedding 與 positional encoding 的做法和 ViT 不同</strong>：
+      <ul>
+        <li><strong>不切 patch</strong>，而是把 CNN 特徵圖上的<strong>每個位置當成一個 token</strong></li>
+        <li>位置編碼使用<strong>固定的二維正弦函數</strong>，ViT 則是可學習的參數</li>
+      </ul>
+    </li>
+    <li><strong>Object queries</strong> 是可學習的嵌入向量，數量固定（通常為 <strong>100</strong>）
+      <ul>
+        <li>Query 之間的 <strong>self-attention</strong>：互相協調誰負責哪個物體</li>
+        <li><strong>Cross-attention</strong>：到影像特徵上尋找物體</li>
+        <li>每個 query 經 FFN 輸出一個類別與框，多出來的 query 輸出 <strong>no object</strong></li>
+      </ul>
+    </li>
+    <li><strong>集合預測與 Object Queries</strong>：
+      <ul>
+        <li>集合預測：一次輸出一組物體，每個物體只對應一個預測，因此<strong>不需要 NMS</strong></li>
+        <li>Object queries 隨機初始化並在訓練中學習；訓練後每個 query 會專精某些區域與大小，例如有的負責畫面左下的小物體、有的負責中央的大物體</li>
+        <li><strong>一對一配對</strong>：訓練時以<strong>匈牙利演算法</strong>讓每個標註物件只對應一個預測，其餘預測學習輸出「沒有物體」</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：匈牙利演算法的目標</h4>
+  $$\hat\sigma=\arg\min_{\sigma}\sum_{i}\mathcal{C}\big(y_i,\ \hat y_{\sigma(i)}\big)$$
+  <ul>
+    <li>\(\sigma\)：一種一對一配對（標註 \(i\) 配給預測 \(\sigma(i)\)）；\(\mathcal C\)：配對成本（DETR 用類別機率與框的差距組成 <span class="tag add">補充</span>）</li>
+    <li><strong>目標</strong>：找出整體配對成本最低的一對一配對方式</li>
+    <li>匈牙利配對<strong>只在訓練時使用</strong>，位於 decoder 輸出之後、計算 loss 之前，用來決定每個預測該學習哪個標註物件</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：替每個標註物件找一個「專屬」的預測，讓 loss 知道每個 query 該學誰。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>配對完才能算 loss：配到物體的 query 學類別與框，沒配到的學 no object。</li>
+      <li>和 C6-1 的評估配對比較：那裡是依信心「貪婪」配對；這裡要整體最佳。</li>
+    </ul>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <tr><th>配對成本矩陣</th><th>預測 1</th><th>預測 2</th><th>預測 3</th><th>預測 4</th></tr>
+      <tr><th>標註 1</th><td>7</td><td>15</td><td>11</td><td>8</td></tr>
+      <tr><th>標註 2</th><td>7</td><td>19</td><td>11</td><td>11</td></tr>
+      <tr><th>標註 3</th><td>4</td><td>8</td><td>3</td><td>2</td></tr>
+      <tr><th>標註 4</th><td>12</td><td>6</td><td>2</td><td>1</td></tr>
+    </table>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的 4×4 成本矩陣</p>
+    <ol>
+      <li><strong>貪婪法第 1 步</strong>：全表最小是 1（標註 4–預測 4），先配。</li>
+      <li><strong>貪婪法第 2 步</strong>：剩下標註 1～3、預測 1～3，最小是 3（標註 3–預測 3）。</li>
+      <li><strong>貪婪法第 3 步</strong>：剩標註 1、2 與預測 1、2：最小 7（預測 1），另一個只能拿預測 2（15 或 19）→ 總成本 \(1+3+7+15=26\) 或 \(1+3+7+19=30\)，<strong>至少 26</strong>。</li>
+      <li><strong>最佳配對</strong>：標註 1–預測 4（8）、標註 2–預測 1（7）、標註 3–預測 3（3）、標註 4–預測 2（6），總成本 <strong>24</strong>。
+        <span class="why">標註 1、2 都很想要預測 1（都是 7），其中一個必須讓；讓標註 1 去拿預測 4（8），整體才省。</span></li>
+      <li><strong>觀察</strong>：最佳解中標註 4 沒拿到自己最便宜的預測 4（1），而是拿 6，<strong>犧牲局部換取全域最佳</strong>。</li>
+      <li><strong>驗證</strong> <span class="tag add">補充</span>：4 個標註共有 \(4!=24\) 種配法，全部算一遍最小就是 24（<a href="#w-hung">元件</a>會列出來）；匈牙利演算法不必窮舉，大矩陣也很快。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-hung">
+    <p class="w-title">匈牙利配對 vs 貪婪配對</p>
+    <p class="w-desc">講義的成本矩陣，可以直接改數字。左邊是最佳配對（列出 24 種配法中最好的），右邊是貪婪法；預設應為 <strong>24 vs 26</strong>。</p>
+    <div class="controls">
+      <button class="btn" type="button" id="hg-reset">還原講義矩陣</button>
+      <div class="seg"><button class="btn" type="button" data-hg="opt" aria-pressed="true">看最佳配對</button><button class="btn" type="button" data-hg="greedy" aria-pressed="false">看貪婪配對</button></div>
+    </div>
+    <div class="table-wrap" id="hg-table"></div>
+    <div class="readout" id="hg-out"></div>
+  </div>
+
+  <h4>DETR 的優缺點</h4>
+  <ul>
+    <li><strong>Advantages</strong>
+      <ul>
+        <li><strong>端對端訓練</strong>：不需要 NMS 等人工設計的後處理</li>
+        <li><strong>不依賴 anchor</strong>：不同於 Faster R-CNN、SSD、YOLOv3，不需人工設計 anchor 的大小與長寬比</li>
+        <li><strong>全域注意力機制</strong>：self-attention 讓模型從整張圖的角度理解物體與物體間的關係，在大物體上表現明顯較佳</li>
+      </ul>
+    </li>
+    <li><strong>Disadvantages</strong>
+      <ul>
+        <li><strong>收斂慢</strong>：約需 500 個 epoch，Faster R-CNN 只需約 36 個；一對一配對讓每張圖只有少數正樣本，訓練訊號稀疏，前期配對結果也不穩定；attention 一開始平均分散在整張特徵圖上，需要很長時間才學會聚焦於物體</li>
+        <li><strong>小物體偵測較弱</strong>：只使用骨幹網路最後一層的特徵圖（原圖的 1/32）</li>
+        <li><strong>計算量高</strong>：encoder 的 self-attention 計算量與特徵圖像素數的<strong>平方</strong>成正比；這也是 DETR 無法像 FPN 那樣使用高解析度多尺度特徵的原因</li>
+      </ul>
+    </li>
+    <li><span class="tag add">補充</span>數字感覺：800×1216 的輸入在 1/32 特徵圖是 25×38 = 950 個 token，配對數約 90 萬；若用 1/8 的特徵圖是 100×152 = 15,200 個 token，配對數約 2.3 億，多 256 倍</li>
+  </ul>
+
+  <h2 id="glossary">3. 關鍵名詞表</h2>
+  <div class="table-wrap">
+    <table class="glossary">
+      <tr><th>名詞（中／英）</th><th>定義</th><th>一句話直覺解釋</th></tr>
+      <tr><td>YOLO（You Only Look Once）</td><td>切 S×S 網格、一次前向傳遞預測框與類別的單階段偵測器</td><td>看一眼就全部框完</td></tr>
+      <tr><td>Cell（網格）</td><td>YOLO 把影像切成的格子；物體中心所在的格負責它</td><td>地盤劃分</td></tr>
+      <tr><td>Confidence（YOLO）</td><td>「有物體且框得準」的信心，目標 Pr(Object) × IoU</td><td>這個框可不可信</td></tr>
+      <tr><td>Class score</td><td>confidence × 類別條件機率</td><td>這個框是某類的總分</td></tr>
+      <tr><td>SSD（Single Shot Detector）</td><td>在 6 個尺度的特徵圖上用 default box 預測的單階段偵測器</td><td>大小物體分層負責</td></tr>
+      <tr><td>預設框（Default Box）</td><td>事先設定的固定框，網路預測相對它的偏移</td><td>擺好的模板框</td></tr>
+      <tr><td>Hard Negative Mining</td><td>負樣本只留 loss 最高的部分，正負 1:3</td><td>只練最容易搞錯的背景</td></tr>
+      <tr><td>Smooth L1</td><td>小誤差用平方、大誤差用絕對值的 loss</td><td>不被離群值帶著走</td></tr>
+      <tr><td>FPN（Feature Pyramid Network）</td><td>把深層語意由上往下傳到淺層，逐層相加融合</td><td>讓高解析度的層也懂語意</td></tr>
+      <tr><td>Darknet-53</td><td>YOLOv3 的 53 層卷積、含殘差連接的骨幹</td><td>YOLOv3 的眼睛</td></tr>
+      <tr><td>k-means anchor</td><td>對標註框寬高聚類得到的 anchor 尺寸</td><td>從資料裡挑模板</td></tr>
+      <tr><td>Objectness</td><td>v3 每個 anchor 的「有沒有物體」分數</td><td>v1 confidence 的後代</td></tr>
+      <tr><td>Multi-label（獨立 Sigmoid）</td><td>每個類別各自判斷是非，可同時有多個標籤</td><td>「人」和「女性」可以同時成立</td></tr>
+      <tr><td>EfficientDet</td><td>EfficientNet 骨幹 ＋ BiFPN ＋ compound scaling（D0～D7）</td><td>可大可小的偵測器</td></tr>
+      <tr><td>BiFPN</td><td>雙向、加權、帶跳接的特徵融合，可重複堆疊</td><td>學會誰比較重要的 FPN</td></tr>
+      <tr><td>PANet／NAS-FPN</td><td>加入由淺到深路徑的 FPN／用架構搜尋找出的融合結構</td><td>BiFPN 的前輩</td></tr>
+      <tr><td>Transformer／Self-attention</td><td>計算序列中每一對元素之間關係的機制</td><td>每個字都看一遍其他所有字</td></tr>
+      <tr><td>Vision Transformer（ViT）</td><td>把影像切成 patch 當 token 送入 Transformer encoder</td><td>把圖當成一句話</td></tr>
+      <tr><td>Patch Embedding</td><td>patch 攤平後線性投影成的向量</td><td>圖片版的詞向量</td></tr>
+      <tr><td>[class] token</td><td>序列最前面可學習的 token，用它的輸出分類</td><td>負責做總結的代表</td></tr>
+      <tr><td>位置嵌入（Positional Embedding）</td><td>告訴模型每個 token 的位置</td><td>座位號碼</td></tr>
+      <tr><td>感受野（Receptive Field）</td><td>一個神經元能看到的輸入範圍</td><td>視野大小</td></tr>
+      <tr><td>DETR（Detection Transformer）</td><td>CNN ＋ Transformer encoder-decoder 的集合預測偵測器</td><td>不用 anchor、不用 NMS</td></tr>
+      <tr><td>Object Query</td><td>可學習的查詢向量（約 100 個），各輸出一個物體或 no object</td><td>100 個找東西的人</td></tr>
+      <tr><td>匈牙利演算法（Hungarian Algorithm）</td><td>求整體成本最低的一對一配對</td><td>大家一起分，總和最省</td></tr>
+    </table>
+  </div>
+
+  <h2 id="compare">4. 方法比較</h2>
+  <h3>4.1 單階段偵測器</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>YOLO v1</th><th>SSD</th><th>YOLOv3</th><th>EfficientDet</th><th>DETR</th></tr>
+      <tr><th>骨幹</th><td>自訂 24 層 Conv</td><td>VGG16</td><td>Darknet-53</td><td>EfficientNet</td><td>CNN ＋ Transformer</td></tr>
+      <tr><th>預測位置</th><td>最後一層 7×7</td><td>6 個尺度</td><td>3 個尺度（類 FPN）</td><td>P3～P7（BiFPN）</td><td>100 個 object queries</td></tr>
+      <tr><th>先驗框</th><td>無（直接回歸）</td><td>人工設計 default box</td><td>k-means anchor</td><td>anchor（3×3）</td><td>無</td></tr>
+      <tr><th>類別</th><td>每 cell 一組 softmax</td><td>每框 C+1 softmax</td><td>每 anchor 獨立 Sigmoid</td><td>每 anchor</td><td>每 query（含 no object）</td></tr>
+      <tr><th>正樣本</th><td>中心所在 cell ＋ 預測框 IoU</td><td>default box IoU &gt; 0.5</td><td>中心所在 cell ＋ anchor 形狀 IoU</td><td>anchor IoU</td><td>匈牙利一對一配對</td></tr>
+      <tr><th>NMS</th><td>要</td><td>要</td><td>要</td><td>要</td><td>不要</td></tr>
+      <tr><th>代表缺點</th><td>小物體、定位粗</td><td>小物體、框需手調</td><td>—</td><td>GPU 上不一定快</td><td>收斂慢、小物體弱</td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 特徵融合（講義表）</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th>特徵架構</th><th>資訊流方向</th><th>融合方式</th><th>優點</th><th>缺點</th></tr>
+      <tr><td>FPN</td><td>單向（由深到淺）</td><td>直接相加</td><td>結構簡單、計算效率高</td><td>淺層的位置資訊無法傳回深層</td></tr>
+      <tr><td>PANet</td><td>雙向</td><td>直接相加</td><td>淺層與深層資訊雙向傳遞，融合更完整</td><td>計算量較大</td></tr>
+      <tr><td>NAS-FPN</td><td>由搜尋決定</td><td>由搜尋決定</td><td>自動找出表現好的結構</td><td>搜尋需數千 TPU 小時，結構不規則、難以理解與修改</td></tr>
+      <tr><td>BiFPN</td><td>雙向，可重複堆疊</td><td>加權相加 ＋ 跳接</td><td>效率高、加權融合幾乎不增加參數，適合運算資源受限的情境</td><td>結構仍需人工設計，堆疊層數需隨模型大小調整</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 ViT vs DETR vs CNN</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>CNN</th><th>ViT</th><th>DETR</th></tr>
+      <tr><th>任務</th><td>分類、偵測骨幹</td><td>分類</td><td>偵測</td></tr>
+      <tr><th>token</th><td>—</td><td>16×16 patch（196 ＋ [class]）</td><td>CNN 特徵圖的每個位置</td></tr>
+      <tr><th>位置資訊</th><td>卷積本身保留位置</td><td>可學習的位置嵌入</td><td>固定的二維正弦編碼</td></tr>
+      <tr><th>感受野</th><td>逐層擴大（每層 +2）</td><td>第一層就是全圖</td><td>全圖</td></tr>
+      <tr><th>資料需求</th><td>較少（有局部性、平移不變性）</td><td>很多（或 DeiT 訓練法）</td><td>訓練很久（約 500 epoch）</td></tr>
+    </table>
+  </div>
+
+  <h2 id="figures">5. 圖表說明</h2>
+  <ul>
+    <li><strong>How Does YOLO Work 系列圖</strong>：影像切 7×7 網格 → 每格畫 2 個框（線越粗 confidence 越高）→ 每格塗上最可能的類別顏色 → 合起來過濾、NMS 得到最終框；<a href="#w-yolo">2.1 的元件</a>重現網格與負責的 cell。</li>
+    <li><strong>YOLO 架構圖</strong>：448×448×3 → 112×112×64 → 56×56×192 → 28×28×512 → 14×14×1024 → 7×7×1024 → FC 4096 → FC 1470 → 7×7×30；前 20 層 ImageNet 預訓練，後面 4 層卷積 ＋ 2 層 FC 是偵測用新增層。</li>
+    <li><strong>YOLO's Performance 表</strong>：各方法在 PASCAL VOC 的 mAP 與 FPS <span class="tag chk">待確認</span>表格是圖片。</li>
+    <li><strong>SSD 結構圖</strong>：VGG16 → 額外卷積層逐層縮小（38×38、19×19、10×10、5×5、3×3、1×1），每一層都接偵測頭 → 合併 → NMS。</li>
+    <li><strong>Default box 圖</strong>：貓（小）由 8×8 特徵圖的小框負責；狗（大）由 4×4 的大框負責；<a href="#w-ssd">2.7 的元件</a>重畫了 5×5 的 75 個框。</li>
+    <li><strong>YOLO、SSD 與 FPN 的比較圖</strong>：(a) 只用最後一層；(b) 各層各自預測；(c) FPN 由上往下傳遞語意後再預測。</li>
+    <li><strong>BiFPN 比較圖</strong>：(a) FPN、(b) PANet、(c) NAS-FPN、(d) BiFPN 的連接方式，P3～P7 五層。</li>
+    <li><strong>EfficientDet 架構圖</strong>：EfficientNet 骨幹（P3～P7）→ 重複的 BiFPN 層 → Class prediction net ＋ Box prediction net。</li>
+    <li><strong>EfficientDet Performance 圖</strong>：COCO AP 對 FLOPs，D0～D7 曲線在 YOLOv3、RetinaNet、AmoebaNet 等的左上方 <span class="tag chk">待確認</span>數字是圖片。</li>
+    <li><strong>ViT 架構圖</strong>：影像切成 9 個 patch（示意）→ 線性投影 → 加上 0 號 [class] token 與位置嵌入 → Transformer Encoder（L×）→ MLP Head → Bird／Ball／Car。</li>
+    <li><strong>DETR 架構圖</strong>：CNN 骨幹 → 加位置編碼 → Transformer encoder → decoder（輸入 object queries）→ 每個 query 經 FFN → 類別 ＋ 框 或 no object。</li>
+  </ul>
+
+  <h2 id="traps">6. 常見觀念陷阱</h2>
+  <ul>
+    <li><strong>YOLO v1 每個 cell 只有一組類別機率</strong>（不是每個框一組），所以輸出是 \(B\times5+C\)，不是 \(B\times(5+C)\)；後者是 v2／v3 的 anchor 版本。</li>
+    <li><strong>(x, y) 相對 cell、(w, h) 相對整張圖</strong>，兩者的參考不同。</li>
+    <li><strong>YOLO confidence 的訓練目標是 IoU</strong>（負責的框），不是 1。</li>
+    <li><strong>Class score 是相乘</strong>：confidence × 類別機率；同一格兩個框的類別機率相同，差別只在 confidence。</li>
+    <li><strong>沒有物體的 cell 也要算 confidence loss</strong>（目標 0），但不算座標和類別。</li>
+    <li><strong>SSD 的背景是一個類別</strong>（21 = 20 ＋ 1），沒有另外的 confidence。</li>
+    <li><strong>SSD 淺層負責小物體、深層負責大物體</strong>，不要反過來。</li>
+    <li><strong>YOLOv3 選 anchor 的 IoU 只比形狀</strong>；SSD 選 default box 的 IoU 含位置。</li>
+    <li><strong>原始 FPN 是相加</strong>，YOLOv3 是串接；BiFPN 是加權相加。</li>
+    <li><strong>FLOPs 低 ≠ 實際快</strong>（EfficientDet 的 depthwise 卷積、BiFPN 小步驟）。</li>
+    <li><strong>ViT 的位置嵌入通常是可學習的</strong>；DETR 用固定二維正弦函數；DETR 不切 patch。</li>
+    <li><strong>ViT 不是一定比 CNN 好</strong>：資料少時（ImageNet-1k）不如 ResNet。</li>
+    <li><strong>匈牙利演算法只在訓練時用</strong>；DETR 推論時不需要 NMS。</li>
+    <li><strong>貪婪配對不一定最佳</strong>：先拿最小的，總和可能更大。</li>
+  </ul>
+
+  <h2 id="quiz">7. 自我測驗</h2>
+  <div class="quiz" data-answer="B">
+    <p class="q">1.（選擇）YOLO v1 若 S = 7、B = 3、C = 20，輸出張量是多少？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 7×7×30</button><button data-opt="B">(B) 7×7×35</button>
+      <button data-opt="C">(C) 7×7×75</button><button data-opt="D">(D) 7×7×23</button>
+    </div>
+    <div class="explain" hidden><strong>(B)</strong>。\(3\times5+20=35\)。(C) 是把類別乘上 B 的 \(3\times(5+20)\)，那是 v2／v3 每個 anchor 一組類別的算法。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">2.（計算）某格 Box 1 confidence 0.6、Box 2 confidence 0.3，類別機率 Cat 0.5、Dog 0.4。門檻 0.2，哪些 class score 會留下？</p>
+    <details class="answer"><summary>看解答</summary><div>Box 1：Cat 0.30、Dog 0.24；Box 2：Cat 0.15、Dog 0.12。超過 0.2 的是 Box 1 的 Cat（0.30）與 Dog（0.24），之後再交給 NMS（每個類別分開做）。</div></details>
+  </div>
+  <div class="quiz" data-answer="D">
+    <p class="q">3.（選擇）SSD 的某個偵測頭輸入 3×3 特徵圖，每位置 4 個 default box，類別 20 類。confidence 分支輸出幾個通道？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 16</button><button data-opt="B">(B) 80</button>
+      <button data-opt="C">(C) 36</button><button data-opt="D">(D) 84</button>
+    </div>
+    <div class="explain" hidden><strong>(D)</strong>。\(4\times(20+1)=84\)，背景要算一類。(A) 16 是 localization 分支 \(4\times4\)。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">4.（簡答）YOLOv3 為什麼要在三個尺度上預測？各尺度負責什麼？</p>
+    <details class="answer"><summary>看解答</summary><div>最後一層解析度低，語意豐富但空間資訊少，小物體容易漏；偵測小物體需要高解析度、辨認需要高語意，單一層無法兼顧。所以用類似 FPN 的結構，在 13×13（大物體）、26×26（中物體）、52×52（小物體）三個尺度預測。</div></details>
+  </div>
+  <div class="quiz" data-answer="A">
+    <p class="q">5.（選擇）BiFPN 相對於 FPN 的改進，下列何者正確？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 雙向資訊流，且每個輸入乘上可學習的權重再相加</button><button data-opt="B">(B) 用神經架構搜尋找出不規則結構</button>
+      <button data-opt="C">(C) 只保留由深到淺的路徑以減少計算</button><button data-opt="D">(D) 把相加改成串接</button>
+    </div>
+    <div class="explain" hidden><strong>(A)</strong>。(B) 是 NAS-FPN；(C) 是原始 FPN；(D) 是 YOLOv3 的做法。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">6.（計算）ViT 輸入 384 × 384，patch 16 × 16。patch 數、每個 patch 攤平後的數值個數、送入 encoder 的 token 數各是多少？</p>
+    <details class="answer"><summary>看解答</summary><div>每邊 \(384\div16=24\)，patch 數 \(24^2=576\)；每個 patch \(16\times16\times3=768\)；token 數 \(576+1=577\)（加 [class] token）。可在 <a href="#w-vit">2.11 的元件</a>驗算。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">7.（簡答）DETR 為什麼不需要 NMS？它有哪些缺點？</p>
+    <details class="answer"><summary>看解答</summary><div>DETR 把偵測當成集合預測，訓練時用匈牙利演算法讓每個標註物件只對應一個預測（其餘學 no object），所以不會有重複框，不需要 NMS。缺點：收斂慢（約 500 epoch）、小物體弱（只用 1/32 特徵圖）、encoder self-attention 計算量與像素數平方成正比。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">8.（計算）成本矩陣 [[4, 1], [2, 3]]（列是標註、欄是預測），最佳配對與總成本？貪婪法會得到什麼？</p>
+    <details class="answer"><summary>看解答</summary><div>兩種配法：標註1–預測1 ＋ 標註2–預測2 = 4 + 3 = 7；標註1–預測2 ＋ 標註2–預測1 = 1 + 2 = 3。最佳是 3。貪婪法先拿最小的 1（標註1–預測2），剩下標註2–預測1 = 2，也是 3，這題剛好一樣。</div></details>
+  </div>
+
+  <footer>講義來源：<a href="https://drive.google.com/file/d/1AC6kFxef4PskD3-smk98Kpa3e6dOr8lb/view" target="_blank" rel="noopener">c6_object_detection_pt2.pdf</a> · 上一部分：<a href="c6.html">C6 Part 1</a> · 下一章：<a href="c7.html">C7 影像分割</a></footer>
+</main>
+</div>
+</body>
+</html>

@@ -11,6 +11,11 @@
     { id: 'c4', no: 'C4', title: '進階影像視覺模型（Part 1）', desc: 'VGG、Inception、ResNet、GAP、SqueezeNet、MobileNet、EfficientNet', done: true },
     { id: 'c4-2', no: 'C4-2', title: '進階影像視覺模型（Part 2）', desc: 'DenseNet、Dense Block、增長率、Bottleneck、過渡層、DenseNet-BC', done: true },
     { id: 'c5', no: 'C5', title: '遷移學習與微調', desc: '特徵提取、微調、Full／Partial（Last-k）、PEFT（LoRA）、Regularized（L2-SP）', done: true },
+    { id: 'c6', no: 'C6', title: '物件偵測（Part 1）', desc: 'IoU、NMS、TP／FP／FN、Precision／Recall、mAP、COCO、R-CNN、Fast R-CNN、Faster R-CNN', done: true },
+    { id: 'c6-2', no: 'C6-2', title: '物件偵測（Part 2）', desc: 'YOLO、SSD、YOLOv3、FPN、EfficientDet（BiFPN）、ViT、DETR、匈牙利演算法', done: true },
+    { id: 'c7', no: 'C7', title: '影像分割', desc: '語意／實例分割、FCN、Transposed Conv、U-Net、SegNet、Mask R-CNN、RoIAlign、mIoU、Dice', done: true },
+    { id: 'c8', no: 'C8', title: '生成模型：AE、VAE、GAN 與 Diffusion', desc: 'Autoencoder、VAE（重參數化、KL）、GAN（生成器／判別器、mode collapse）、Diffusion、LDM', done: true },
+    { id: 'c9', no: 'C9', title: '網路壓縮', desc: 'Pruning（APoZ、彩券假說）、Knowledge Distillation（溫度）、Quantization（PTQ／QAT、STE）、聚類、Dynamic Computation', done: true },
   ];
   // 課程識別：螢光筆（highlighter.js）的 localStorage 前綴與匯出檔名。其他課程的筆記若部署在
   // 同一個 github.io 網域，localStorage 是共用的，靠這個前綴分開

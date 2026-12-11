@@ -1,0 +1,942 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C8 生成模型：AE、VAE、GAN 與 Diffusion</title>
+  <meta name="description" content="電腦視覺 C8：Autoencoder、Variational Autoencoder（重參數化、KL Divergence）、GAN（生成器、判別器、mode collapse）、Diffusion Models、Latent Diffusion">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script defer src="../assets/highlighter.js"></script>
+  <script defer src="../assets/common.js"></script>
+  <script defer src="c8.js"></script>
+</head>
+<body data-chapter="c8">
+<div class="layout">
+<nav class="toc" aria-label="本頁目錄"></nav>
+<main>
+  <p class="eyebrow">C8 · 講義：c8_autoencoders_and_GAN_full</p>
+  <h1>🎨 生成模型：AE、VAE、GAN 與 Diffusion</h1>
+
+  <h2 id="story">📖 故事版：第 8 集：自己畫出蟲咬的蘋果</h2>
+  <div class="story">
+    <h4>場景 1｜先學會壓縮：Autoencoder</h4>
+    <p>蟲咬蘋果的照片太少，小視想自己「畫」。它先從簡單的開始：<strong>自編碼器（Autoencoder, AE）</strong>。這是一種<strong>非監督式學習</strong>，用來做<strong>表徵學習（Representation Learning）</strong>。架構像沙漏：<strong>編碼器（Encoder）</strong>把圖壓小，中間是<strong>瓶頸層（Bottleneck）</strong>，<strong>解碼器（Decoder）</strong>再把它還原。輸入和輸出的維度一樣，<strong>目標資料就是輸入本身</strong>，loss 懲罰的是<strong>重建誤差（Reconstruction Error）</strong>。</p>
+    <p>小視拿 28×28 的手寫數字試：784 個像素壓到 32 維，壓縮約 24.5 倍。瓶頸限制了能通過的資訊量，網路只好學會最重要的特徵。輸入的像素彼此相關（不是互相獨立）時效果特別好。</p>
+    <p>它算了一個小例子：3 個像素 (1, 0, 0.5)，重建成 (0.9, 0.2, 0.5)，MSE ≈ 0.0167；用二元交叉熵（BCE）≈ 0.341（像素值要先正規化到 [0, 1]）。</p>
+
+    <h4>場景 2｜AE 的用途：抓出壞蘋果</h4>
+    <p>阿明問：「只會把圖壓縮再還原，有什麼用？」小視列給他看：<strong>去雜訊</strong>（輸入有雜訊的圖，重建乾淨的）、<strong>影像修補</strong>（輸入缺一塊的圖，重建完整的）、<strong>資訊檢索</strong>（相似的圖壓縮後向量也相近）、<strong>異常偵測</strong>。</p>
+    <p>小視最喜歡最後一個：<strong>只用正常的蘋果訓練</strong>。正常蘋果重建誤差大約 0.01～0.03；一顆爛蘋果進來，模型沒看過，重建誤差 0.2，一看就知道是異常。NVIDIA 的 DLSS 也用卷積自編碼器把低解析度畫面放大到 4K。</p>
+    <p>但 AE 有兩個限制：<strong>有損壓縮</strong>（還原的品質比原圖差）和<strong>資料特定性</strong>（用 MNIST 手寫數字訓練，拿去壓手寫字母就不行）。</p>
+
+    <h4>場景 3｜想畫新的，卻畫出雜訊</h4>
+    <p>小視想：「既然解碼器能把向量還原成圖，那我在潛在空間隨便挑一個點，不就能畫新圖？」它在「1」和「7」兩群中間挑了一個點解碼，出來的是一團雜訊。</p>
+    <p>原來 AE 把每張圖壓成<strong>潛在空間（Latent Space）中的一個固定座標點</strong>，點和點之間是<strong>不連續</strong>的，中間沒有學過，所以 AE <strong>沒辦法憑空創造</strong>像樣的新圖。</p>
+    <p><strong>變分自編碼器（Variational Autoencoder, VAE）</strong>不壓成一個點，而是壓成一個<strong>機率分佈</strong>：編碼器輸出平均值 \(\mu\)（特徵的中心）和標準差 \(\sigma\)（變異範圍），再抽一點雜訊 \(\varepsilon\)：\(z=\mu+\sigma\odot\varepsilon\)。因為 z 每次都不太一樣，解碼器必須學會解讀整個「區域」，而不是死記某個座標。講義的比喻：AE 記住標準答案（死背），VAE 學會規律和範圍（融會貫通）。</p>
+
+    <h4>場景 4｜為什麼要拆出 ε</h4>
+    <p>小視問：「為什麼不直接從 \(N(\mu,\sigma^2)\) 抽樣？」它試了一下：直接抽的話，z 是亂數產生器「吐」出來的，跟 \(\mu\) 之間沒有算式，算不出「\(\mu\) 改一點，z 改多少」，梯度傳不回去。</p>
+    <p>拆出 \(\varepsilon\) 之後，把這次抽到的 \(\varepsilon=1.2\) 固定住：\(\mu=2\)、\(\sigma=0.5\) → \(z=2+0.5\times1.2=2.6\)；\(\mu\) 改成 2.1 → \(z=2.7\)。\(\mu\) 加 0.1，z 就加 0.1，梯度算得出來。這叫<strong>重參數化（Reparameterization Trick）</strong>。</p>
+
+    <h4>場景 5｜損失函數的拔河</h4>
+    <p>VAE 的 loss 是 <strong>Reconstruction Loss ＋ KL Divergence</strong>。重建誤差希望輸出越像輸入越好，會把 \(\sigma\) 推向 0，退化回 AE；<strong>KL Divergence</strong> 扮演<strong>正則化</strong>，強迫潛在分佈像標準常態分佈（平均 0、標準差 1），讓資料點排得緊密均勻，消除斷層。小視算了 1 維的例子：\(\mu=2\)、\(\sigma=0.5\) 時 KL ≈ 2.32；\(\mu=0\)、\(\sigma=1\) 時 KL = 0。</p>
+    <p>訓練好之後，小視在潛在空間從「1」走到「7」，沿途每一點都解碼成合理的數字。可是圖<strong>比較模糊</strong>：同一個 z 可能對應好幾種圖，例如這一區的照片頭髮有的偏左、有的偏右，MSE 的最佳解是取平均，就像兩張照片半透明疊在一起。小視用最簡單的例子驗證：一個像素在兩張訓練圖裡分別是 0 和 1，輸出 0.5 的 MSE 是 0.25，輸出 0 或 1 的 MSE 都是 0.5，模型當然選 0.5，糊掉了。</p>
+
+    <h4>場景 6｜偽鈔製造者與鑑定專家：GAN</h4>
+    <p>為了畫得清楚，小視找到<strong>生成對抗網路（Generative Adversarial Network, GAN）</strong>：兩個網路互相較勁。<strong>生成器（Generator, G）</strong>像偽鈔製造者，接收隨機雜訊 z，轉成一張假圖；<strong>判別器（Discriminator, D）</strong>像鑑定專家，同時看真圖和假圖，判斷真假。一開始偽鈔做得很差，慢慢進步，雙方都越來越強。</p>
+    <p>D 本質上是二元分類（BCE）：真圖希望 \(D(x)\to1\)，假圖希望 \(D(G(z))\to0\)；G 希望 \(D(G(z))\to1\)，做法是<strong>把假圖的標籤設成「真」</strong>再算 BCE。小視算：D 給真圖 0.9、假圖 0.2 → D 的 loss \(-\ln0.9-\ln0.8\approx0.105+0.223\)；G 的 loss \(-\ln0.2\approx1.609\)，G 被抓得很慘。因為<strong>不再逐像素比對</strong>，而是讓 D 判斷「像不像真的」，生成的圖比 VAE 清晰得多。</p>
+
+    <h4>場景 7｜GAN 很難訓練</h4>
+    <p>訓練流程是：產生雜訊 → G 生成假圖 → 和真圖混在一起 → 訓練 D 分類並更新 D → <strong>凍結 D</strong>，產生更多雜訊，利用 D 的回饋只更新 G。我們追求的不是 loss 最小，而是兩個網路<strong>達到平衡</strong>；理論上的平衡點是 D 完全分不出真假，輸出 0.5。</p>
+    <p>小視一直盯著 loss，卻發現它<strong>上下震盪、不會穩定下降</strong>，因為 loss 是兩個網路互相比較的結果。所以不能看 loss 決定何時停，要定期看生成的圖，或用 <strong>FID</strong>（生成圖和真實圖有多像，越低越好）。它還遇到：學習率稍微失衡，D 太強，G 幾乎學不到東西（對超參數特別敏感）；以及<strong>模式崩潰（Mode Collapse）</strong>：訓練 MNIST 時只會畫 1 和 7，因為 G 找到少數幾種騙得過 D 的輸出就一直重複。</p>
+    <p>不過研究顯示，用 GAN 擴增肝臟病灶的 CT 影像，分類器的敏感度從 78.6% 提升到 85.7%、特異度從 88.4% 提升到 92.4%。小視覺得蟲咬蘋果也可以這樣做。</p>
+
+    <h4>場景 8｜墨水滴進水裡：Diffusion</h4>
+    <p>最後一種是<strong>擴散模型（Diffusion Models）</strong>，靈感來自熱力學擴散：一滴墨水滴入水中，逐漸擴散到整杯混濁。</p>
+    <ul>
+      <li><strong>Forward Process</strong>（固定、不用訓練）：真實圖片 \(x_0\) 在 T 步（例如 1000 步）內每步加一點高斯雜訊，到 \(x_T\) 幾乎是純雜訊。小視用常見的設定算：第 250 步原圖還剩約 72% 的權重，第 500 步剩約 28%，第 1000 步只剩 0.6%。</li>
+      <li><strong>Reverse Process</strong>（要訓練）：從純雜訊 \(x_T\) 一步步推回 \(x_0\)。模型不是直接畫圖，而是<strong>預測圖裡被加了什麼雜訊（Noise Prediction）</strong>，再減掉它。</li>
+    </ul>
+    <p>網路骨幹常用 <strong>U-Net</strong>（C7），輸入帶雜訊的圖 \(x_t\) 和時間步 t；<strong>Time Embedding</strong> 類似 Transformer 的位置編碼：t 大雜訊多，先猜整體輪廓；t 小只修細節。<strong>Conditioning</strong> 用 CLIP 把文字轉成向量，透過 cross-attention 注入 U-Net，引導去噪方向。</p>
+    <p>直接在像素空間做太貴：512×512 的彩色圖有 786,432 個數值。<strong>Latent Diffusion Model（LDM）</strong>先用 VAE 編碼器把圖壓成 64×64×4 = 16,384 個數（Stable Diffusion 1.x），在潛在空間加雜訊、去雜訊，最後用 VAE 解碼器還原，少了 48 倍。生成時不需要編碼器，直接從潛在空間的雜訊開始。代表模型就是 <strong>Stable Diffusion</strong>。</p>
+
+    <h4>場景 9｜阿明追問：放不進採收車</h4>
+    <p>小視終於生成了一批逼真的蟲咬蘋果，分割模型的準確率提升了。阿明很高興，卻接著說：「可是採收車上那顆小晶片，記憶體只有一點點，你那些模型一個都放不進去。」小視想：「有沒有辦法把大模型變小，又不要變笨？」（→ C9）</p>
+
+    <h4>小視的筆記本｜本集學到的判斷法</h4>
+    <ul>
+      <li><strong>AE</strong>：瓶頸 ＋ 重建誤差；目標就是輸入；用途：去雜訊、修補、檢索、異常偵測（只用正常資料訓練）；限制：有損、資料特定。</li>
+      <li><strong>AE 不能生成</strong>：潛在空間是不連續的點；<strong>VAE</strong> 壓成分佈（\(\mu,\sigma\)），\(z=\mu+\sigma\odot\varepsilon\)。</li>
+      <li><strong>重參數化</strong>：把隨機性搬到 \(\varepsilon\)，z 才對 \(\mu,\sigma\) 可微。</li>
+      <li><strong>VAE loss</strong>：重建（想退化成 AE）vs KL（拉向 N(0,1)、讓空間連續）；缺點是模糊（MSE 取平均）。</li>
+      <li><strong>GAN</strong>：G 騙 D、D 抓 G；不逐像素比 → 清晰；看圖或 FID 決定何時停；問題：不穩定、超參數敏感、mode collapse。</li>
+      <li><strong>Diffusion</strong>：forward 固定加雜訊、reverse 學預測雜訊；U-Net ＋ time embedding ＋ conditioning；LDM 在潛在空間做省計算；品質好、多樣性高、但慢。</li>
+    </ul>
+    <p class="story-note">故事是幫助記憶的改寫，細節與數字以下方筆記為準。<span class="tag add">補充</span></p>
+  </div>
+
+  <h2 id="qa">❓ 問答閱讀筆記</h2>
+  <div class="qa">
+    <p class="qa-lead">依講義順序，把本章用「問題 → 答案」整理一次，答案長度以能直接寫在考卷上為準，老師的關鍵字用粗體。點問題看答案，先自己想再打開。</p>
+
+    <h4>Autoencoder（2.1～2.3）</h4>
+    <details class="qa-item"><summary>Q1. 什麼是 Autoencoder？架構與訓練方式？</summary><div>
+      <p>Autoencoder 是一種<strong>非監督式學習</strong>技術，用於<strong>表徵學習</strong>。使用<strong>瓶頸（Bottleneck）架構</strong>，強迫模型學出輸入資料的<strong>壓縮知識表徵</strong>：Encoder 壓縮 → Bottleneck → Decoder 重建。</p>
+      <ul>
+        <li><strong>輸入與輸出的維度相同</strong>，因為要重建的就是輸入本身。</li>
+        <li>損失函數懲罰<strong>重建誤差（Reconstruction Error）</strong>，可用 <strong>MSE</strong> 或 <strong>BCE</strong>（用 BCE 時像素值需先正規化到 [0, 1]）。</li>
+        <li><strong>目標資料（target）與訓練資料相同</strong>；驗證時也一樣。</li>
+        <li>輸入特徵<strong>彼此相關</strong>時效果特別好；影像任務改用卷積層，解碼器用上採樣還原尺寸。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：MNIST 784 → 32 → 784，壓縮約 24.5 倍；像素 (1, 0, 0.5) 重建成 (0.9, 0.2, 0.5)，MSE ≈ 0.0167。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q2. Autoencoder 有哪些應用？</summary><div>
+      <ul>
+        <li><strong>去雜訊</strong>（影像、音訊）：輸入有雜訊的圖，重建出乾淨的原圖。</li>
+        <li><strong>影像修補（Image Inpainting）</strong>：輸入缺一塊的圖，重建出完整的圖。</li>
+        <li><strong>資訊檢索</strong>：相似的圖壓縮後向量也相近，用向量找相似的圖。</li>
+        <li><strong>異常偵測</strong>：<strong>只用正常資料訓練，重建不好的就是異常</strong>。</li>
+        <li>真實應用：<strong>DLSS</strong>（深度學習超級取樣）以低解析度渲染再放大到 4K，NVIDIA 說明用的是卷積自編碼器。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q3. Autoencoder 的限制？</summary><div>
+      <ul>
+        <li><strong>有損壓縮（lossy）</strong>：解壓縮後的品質比原始資料差。</li>
+        <li><strong>資料特定性（data-specific）</strong>：只能學到特定領域的表徵，例如用 MNIST 訓練的不能用在手寫字母上。</li>
+        <li>（2.4）潛在空間不連續，<strong>無法憑空生成</strong>像樣的新圖。</li>
+      </ul>
+    </div></details>
+
+    <h4>VAE（2.4～2.6）</h4>
+    <details class="qa-item"><summary>Q4. AE 為什麼不能生成新圖？VAE 怎麼解決？</summary><div>
+      <p>AE 把一張圖壓成潛在空間中的<strong>一個固定座標點</strong>，點在空間中<strong>不連續</strong>，在兩點中間隨便選一個位置解碼，通常得到無意義的雜訊。VAE <strong>不壓成一個點，而是壓成一個機率分佈</strong>，告訴解碼器「特徵大概在這個範圍」，使<strong>潛在空間連續且平滑</strong>，兩群中間的點也能解碼出合理的圖。比喻：<strong>AE 死背標準答案；VAE 學會規律和範圍</strong>。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q5. VAE 的編碼器輸出什麼？z 怎麼算？什麼是重參數化？</summary><div>
+      <p>編碼器輸出兩個向量：<strong>平均值 \(\mu\)</strong>（特徵中心）與<strong>標準差 \(\sigma\)</strong>（變異範圍）。潛在向量 <strong>\(z=\mu+\sigma\odot\varepsilon\)</strong>，\(\varepsilon\) 從標準常態分佈抽樣（中心點 ＋ 一點點隨機雜訊）。因為 z 每次都有點不同，<strong>迫使解碼器學會解讀該「區域」的特徵</strong>，而不是死記某個座標。</p>
+      <p><strong>重參數化（Reparameterization Trick）</strong>：若直接從分佈抽 z，z 和 \(\mu\) 之間沒有算式，<strong>算不出梯度</strong>；把隨機性拆到 \(\varepsilon\)，z 變成用 \(\mu,\sigma\) 算出來的，訓練才能知道「\(\mu\) 改一點，loss 怎麼變」。</p>
+      <p>例（講義）：\(\varepsilon=1.2\) 固定，\(\mu=2,\sigma=0.5\) → z = 2.6；\(\mu=2.1\) → z = 2.7（\(\mu\) +0.1，z 就 +0.1）。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q6. VAE 的損失函數由哪兩項組成？各扮演什麼角色？</summary><div>
+      <p><strong>Loss = Reconstruction Loss ＋ KL Divergence</strong>，兩者像拔河：</p>
+      <ul>
+        <li><strong>Reconstruction Loss</strong>：希望輸出跟輸入越像越好；會讓 \(\sigma\) 趨近 0，<strong>試圖退化回傳統 AE</strong>。</li>
+        <li><strong>KL Divergence</strong>：扮演<strong>正則化</strong>，強迫潛在分佈像<strong>標準常態分佈（Mean = 0、Std = 1）</strong>，讓資料點排得緊密均勻，<strong>消除資料之間的斷層</strong>。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：1 維時 \(\text{KL}=\frac12(\mu^2+\sigma^2-1-\ln\sigma^2)\)；\(\mu=2,\sigma=0.5\) → 約 2.32；\(\mu=0,\sigma=1\) → 0。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q7. VAE 的缺點是什麼？為什麼？</summary><div>
+      <p>生成的圖<strong>通常比較模糊</strong>。因為<strong>同一個 z 可能對應好幾種圖</strong>，而 <strong>MSE 的最佳解是取平均</strong>；例如某一區的訓練照片頭髮有的偏左、有的偏右，模型就輸出兩者的平均，像兩張照片半透明疊在一起。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：同一個 z 對應的兩張圖，某像素分別是 0 和 1：輸出 0.5 的 MSE 是 0.25，輸出 0 或 1 都是 0.5 → 模型選 0.5（灰色、糊掉）。</p>
+      </div>
+    </div></details>
+
+    <h4>GAN（2.7～2.10）</h4>
+    <details class="qa-item"><summary>Q8. GAN 由哪兩個部分組成？各自的任務？</summary><div>
+      <p>GAN（Generative Adversarial Network）用<strong>兩個網路互相較勁</strong>：</p>
+      <ul>
+        <li><strong>生成器（Generator）</strong>：偽鈔製造者，接收<strong>隨機雜訊向量 z</strong>，轉換成一筆合成樣本。</li>
+        <li><strong>判別器（Discriminator）</strong>：鑑定專家，同時接收真實樣本與生成樣本，<strong>判斷每一筆是真的還是假的</strong>。</li>
+      </ul>
+      <p>GAN <strong>不再逐像素比對</strong>，所以生成的圖<strong>比 VAE 清晰得多</strong>。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q9. GAN 的損失函數（直覺版）？</summary><div>
+      <ul>
+        <li>D 輸出「這張是真圖的機率」，本質上是<strong>二元分類（BCE）</strong>：真圖希望 \(D(x)\to1\)，假圖希望 \(D(G(z))\to0\)。</li>
+        <li>G 希望 \(D(G(z))\to1\)，做法是<strong>把假圖的標籤設成「真」</strong>，再算 BCE。</li>
+        <li>兩邊目標相反，所以叫「<strong>對抗（Adversarial）</strong>」。</li>
+        <li>對照 VAE：VAE 用 MSE 逐像素比對；GAN 讓 D 判斷「像不像真的」，所以細節較銳利。</li>
+      </ul>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：D(x) = 0.9、D(G(z)) = 0.2 → D 的 loss = −ln 0.9 − ln 0.8 ≈ 0.105 + 0.223 ≈ 0.329；G 的 loss = −ln 0.2 ≈ 1.609。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q10. GAN 的訓練流程？為什麼不能看 loss 決定何時停止？</summary><div>
+      <ol>
+        <li>隨機產生雜訊向量。</li>
+        <li>輸入生成器，產生樣本。</li>
+        <li>從真實資料取樣，與生成資料混在一起。</li>
+        <li>訓練判別器分類這個混合資料，更新它的權重。</li>
+        <li><strong>凍結判別器</strong>，產生更多雜訊與合成資料，利用判別器的回饋<strong>更新生成器</strong>。</li>
+      </ol>
+      <p>GAN 追求的不是最小化 loss，而是兩個網路達到<strong>平衡（Equilibrium）</strong>，理論上判別器完全分不出真假（<strong>輸出 0.5</strong>）。但 loss 是兩個網路互相比較的結果，<strong>不會隨品質穩定下降</strong>，所以實務上<strong>定期看生成的圖，或用 FID</strong>（衡量生成圖與真實圖有多像，<strong>越低越好</strong>）判斷。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q11. GAN 訓練上有哪些挑戰？什麼是 Mode Collapse？</summary><div>
+      <ul>
+        <li><strong>訓練不穩定</strong>：G 與 D 互相追趕、來回震盪，loss 無法穩定。</li>
+        <li><strong>對超參數特別敏感</strong>：兩邊學習率稍微失衡，一方就會壓倒另一方，例如 D 太強時 G 幾乎學不到東西。</li>
+        <li><strong>模式崩潰（Mode Collapse）</strong>：生成結果<strong>缺乏多樣性</strong>，例如訓練 MNIST 時只會畫 1 和 7；原因是 G 找到<strong>少數幾種騙得過 D 的輸出</strong>，就一直產生這些。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q12. GAN 有哪些應用？</summary><div>
+      <p>影像生成（BigGAN、人臉）、Image-to-Image（pix2pix 白天轉夜景、素描轉照片）、Text-to-Image（StackGAN）、Semantic-to-Photo、超解析度（SRGAN）；創意產業、Deepfakes、資訊安全（合成資料保護隱私）、<strong>醫療</strong>（藥物開發、資料擴增：肝臟病灶 CT 擴增後敏感度 78.6% → 85.7%、特異度 88.4% → 92.4%）、攝影、影片壓縮（NVIDIA Maxine 每格只傳臉部關鍵點，接收端用 GAN 重建）、行銷素材（一張照片生成多種姿勢）、自動駕駛（白天轉夜晚、合成街景轉真實風格）。</p>
+    </div></details>
+
+    <h4>Diffusion（2.11～2.14）</h4>
+    <details class="qa-item"><summary>Q13. Diffusion Model 的 Forward 與 Reverse Process 分別是什麼？</summary><div>
+      <ul>
+        <li>靈感來自熱力學擴散（墨水滴入水中逐漸擴散）。</li>
+        <li><strong>Forward Process（Diffusion Process）</strong>：<strong>固定、不需要訓練</strong>；真實圖片 \(x_0\) 在 T 個時間步（例如 1000）內每步加入少量<strong>高斯雜訊</strong>，到 \(x_T\) 幾乎是標準常態分佈的純雜訊，原始資訊幾乎完全丟失。</li>
+        <li><strong>Reverse Process（Denoising Process）</strong>：<strong>需要訓練</strong>；從純雜訊 \(x_T\) 推導出 \(x_{T-1}\)，最終回到 \(x_0\)。模型<strong>不是直接產生圖片，而是預測圖片裡被加了什麼雜訊（Noise Prediction）</strong>，再減去它，得到稍微清晰一點的圖。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q14. Diffusion 的網路架構包含哪些部分？</summary><div>
+      <ul>
+        <li><strong>Backbone</strong>（例：<strong>U-Net</strong>）：接收帶雜訊的圖 \(x_t\) 和時間步 t，輸出預測的雜訊。</li>
+        <li><strong>Time Embedding</strong>：類似 Transformer 的 Positional Encoding；<strong>t 大：雜訊多，先猜整體輪廓；t 小：雜訊少，只修細節</strong>。</li>
+        <li><strong>Conditioning</strong>：例如用 <strong>CLIP</strong> 把文字轉成向量，透過 <strong>Cross-Attention</strong> 注入 U-Net，引導去噪方向。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q15. 什麼是 Latent Diffusion Model（LDM）？為什麼需要？</summary><div>
+      <p>早期 Diffusion 直接在<strong>像素空間</strong>操作，<strong>計算量極大</strong>（512×512 彩色圖約 78 萬個數值）。LDM：</p>
+      <ol>
+        <li><strong>Compression</strong>：VAE 編碼器把圖壓小（Stable Diffusion 1.x 約 1.6 萬個數值）。</li>
+        <li><strong>Diffusion</strong>：在<strong>潛在空間</strong>加雜訊、去雜訊。</li>
+        <li><strong>Reconstruction</strong>：VAE 解碼器還原成圖片。</li>
+      </ol>
+      <p><strong>生成時不需要編碼器</strong>，直接從潛在空間的雜訊開始。代表模型：<strong>Stable Diffusion</strong>。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q16. VAE、GAN、Diffusion 的比較？</summary><div>
+      <div class="table-wrap"><table>
+        <thead><tr><th></th><th>VAE</th><th>GAN</th><th>Diffusion</th></tr></thead>
+        <tbody>
+          <tr><td>核心想法</td><td>壓成分佈再還原</td><td>兩個網路互相對抗</td><td>學會一步步去除雜訊</td></tr>
+          <tr><td>生成品質</td><td>較模糊</td><td>銳利</td><td>銳利且細緻</td></tr>
+          <tr><td>多樣性</td><td>高</td><td>容易 mode collapse</td><td>高</td></tr>
+          <tr><td>生成速度</td><td>快（一次產生）</td><td>快（一次產生）</td><td>慢（要多步去噪）</td></tr>
+          <tr><td>訓練穩定度</td><td>穩定</td><td>不穩定</td><td>穩定</td></tr>
+        </tbody>
+      </table></div>
+    </div></details>
+  </div>
+
+  <h2 id="summary">1. 本章重點摘要</h2>
+  <p><strong>Autoencoder（AE）</strong>是非監督式的表徵學習：Encoder → Bottleneck → Decoder，目標就是輸入本身，loss 是重建誤差（MSE 或 BCE）。它能去雜訊、修補、檢索、異常偵測（只用正常資料訓練），但壓縮是有損的、只適用特定領域，而且潛在空間不連續，<strong>不能憑空生成</strong>。</p>
+  <p><strong>VAE</strong> 把輸入壓成一個分佈（\(\mu,\sigma\)），用<strong>重參數化</strong> \(z=\mu+\sigma\odot\varepsilon\) 讓抽樣可以反向傳播；loss = 重建 ＋ KL（拉向標準常態、讓空間連續）。潛在空間平滑，但 MSE 取平均使圖模糊。<strong>GAN</strong> 讓生成器和判別器對抗，不逐像素比對所以清晰；訓練追求平衡（D 輸出 0.5），loss 不能拿來判斷何時停（改看圖或 FID），且有不穩定、超參數敏感、<strong>mode collapse</strong> 等問題。</p>
+  <p><strong>Diffusion</strong> 的 forward 固定地逐步加高斯雜訊、reverse 訓練網路<strong>預測雜訊</strong>再減掉；骨幹常用 U-Net，加 time embedding 與 conditioning（CLIP ＋ cross-attention）。<strong>LDM</strong> 先用 VAE 壓到潛在空間再做擴散（Stable Diffusion）。品質最好、多樣性高、訓練穩定，但要多步去噪所以慢。</p>
+
+  <h2 id="outline">2. 章節大綱</h2>
+
+  <h3>2.1 Autoencoder：概念與架構</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：利用 CNN 學到的特徵當成一種<strong>壓縮方法</strong>：根據輸入特徵之間的相關性，學習如何壓縮資料（<strong>表徵學習</strong>）。</p>
+    <p><strong>✅ 效果</strong>：瓶頸層<strong>限制能通過網路的資訊量</strong>，迫使模型學出<strong>壓縮知識表徵</strong>；不需要標籤（非監督式）。</p>
+  </div>
+  <ul>
+    <li>一種<strong>非監督式學習</strong>技術，用於<strong>表徵學習（Representation Learning）</strong></li>
+    <li>回想 CNN 的濾波器扮演特徵偵測器：高層次例如圖樣（patterns）、低層次例如邊緣或斑點（blobs）；如果能利用 CNN 學到的東西當成一種壓縮方法呢？</li>
+    <li>Autoencoder 是一種使用<strong>瓶頸（Bottleneck）架構</strong>的神經網路，強迫模型學出輸入資料的壓縮知識表徵</li>
+    <li>當輸入特徵<strong>彼此相關（不是互相獨立）</strong>時，Autoencoder 的效果特別好</li>
+    <li><strong>瓶頸層</strong>限制了能夠通過整個網路的資訊量，讓隱藏的瓶頸層學會輸入資料的壓縮表徵</li>
+    <li>注意<strong>輸入與輸出的維度相同</strong>，因為要重建的就是輸入本身</li>
+    <li>損失函數懲罰的是<strong>重建誤差（Reconstruction Error）</strong>，讓模型學會重建資料所需的最重要特徵</li>
+    <li>影像任務改用卷積層，解碼器用上採樣還原尺寸（<a href="c7.html">C7</a> 的 transposed convolution）</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Autoencoder 與壓縮比 <span class="tag add">補充</span></h4>
+  $$z=f_{enc}(x),\qquad \hat x=f_{dec}(z),\qquad \text{壓縮比}=\frac{\dim(x)}{\dim(z)}$$
+  <ul>
+    <li>\(x\)：輸入；\(z\)：瓶頸層的潛在表徵（latent code）；\(\hat x\)：重建結果，維度和 \(x\) 一樣</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：描述 AE 的資料流，並算出瓶頸壓縮了多少。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>VAE 把 \(f_{enc}\) 的輸出改成 \((\mu,\sigma)\)（2.4）；LDM 用 VAE 的編碼器把圖壓到潛在空間（2.14）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：MNIST 28×28 的 AE <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>輸入維度</strong>：\(28\times28=784\)。</li>
+      <li><strong>Encoder</strong>：784 → 128 → 32（瓶頸）。</li>
+      <li><strong>Decoder</strong>：32 → 128 → 784，和輸入一樣大。</li>
+      <li><strong>壓縮比</strong>：\(784\div32=24.5\) 倍。
+        <span class="why">只有 32 個數能通過瓶頸，網路必須挑最重要的資訊（例如筆畫的位置、粗細、傾斜），不能每個像素都記。</span></li>
+      <li><strong>為什麼相關性重要</strong>：手寫數字相鄰像素高度相關（筆畫是連續的），所以能壓；若 784 個像素是互相獨立的亂數，就沒有規律可壓。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-ae">
+    <p class="w-title">瓶頸大小：壓得越小，重建越差</p>
+    <p class="w-desc"><span class="tag add">補充</span>示意：一個 16×16 的「蘋果」圖案用 PCA 式的低頻成分壓縮（線性 AE 的效果和 PCA 相同），拉動瓶頸大小 d 看重建結果和 MSE。預設 d = 32，壓縮比 256 ÷ 32 = <strong>8 倍</strong>。</p>
+    <div class="controls">
+      <label>瓶頸 d <input type="range" id="ae-d" min="1" max="256" step="1" value="32"> <span class="val" data-for="ae-d"></span></label>
+      <label><input type="checkbox" id="ae-noise"> 輸入加雜訊（去雜訊示意）</label>
+    </div>
+    <div class="row" id="ae-imgs"></div>
+    <div class="readout" id="ae-out"></div>
+  </div>
+
+  <h3>2.2 訓練 Autoencoder 與真實應用</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓模型學會重建輸入，並把這個能力用在去雜訊、修補、檢索、異常偵測。</p>
+    <p><strong>✅ 效果</strong>：<strong>目標資料與訓練資料相同</strong>，不需要標籤；loss 用 MSE 或 BCE。</p>
+  </div>
+  <ul>
+    <li>訓練過程很簡單，但有幾個不同之處：
+      <ul>
+        <li><strong>目標資料（target）與訓練資料相同</strong></li>
+        <li>驗證時也一樣，因為要測試的是編碼器-解碼器模型的重建效果</li>
+        <li>損失函數可以用<strong>二元交叉熵（BCE）</strong>，也可以用 <strong>MSE</strong>（用 BCE 時，像素值需先正規化到 [0, 1]）</li>
+      </ul>
+    </li>
+    <li><strong>Autoencoder 能做什麼？</strong>根據輸入特徵之間的相關性，學習如何壓縮資料；常見應用：
+      <ul>
+        <li><strong>去雜訊</strong>（影像，甚至音訊）：輸入有雜訊的圖，重建出乾淨的原圖</li>
+        <li><strong>影像修補（Image Inpainting）</strong>：輸入缺一塊的圖，重建出完整的圖</li>
+        <li><strong>資訊檢索（Information Retrieval）</strong>：相似的圖壓縮後向量也相近，用向量找相似的圖</li>
+        <li><strong>異常偵測（Anomaly Detection）</strong>：只用正常資料訓練，重建不好的就是異常</li>
+      </ul>
+    </li>
+    <li><strong>AE 的真實應用</strong>：<strong>深度學習超級取樣（Deep Learning Super Sampling, DLSS）</strong>：以較低解析度原生渲染，再把影像放大到較高解析度，在高解析度螢幕（4K）上顯示；NVIDIA 官方說明，DLSS 用的是卷積自編碼器（convolutional autoencoder）</li>
+  </ul>
+
+  <h4 class="formula-head">公式：重建誤差（MSE 與 BCE）</h4>
+  $$\text{MSE}=\frac1n\sum_{i=1}^{n}(x_i-\hat x_i)^2,\qquad \text{BCE}=-\frac1n\sum_{i=1}^{n}\big[x_i\ln\hat x_i+(1-x_i)\ln(1-\hat x_i)\big]$$
+  <ul>
+    <li>BCE 要求 \(x_i,\hat x_i\in[0,1]\)，所以像素要先除以 255，解碼器最後一層用 sigmoid</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：量化「重建得多像」，作為 AE 唯一的訓練目標。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>異常偵測直接用重建誤差當分數，超過門檻就判定異常。</li>
+      <li>VAE loss 的第一項（2.5）；也是 VAE 模糊的原因（MSE 取平均，2.6）。</li>
+      <li>BCE 和 <a href="c1.html">C1</a> 的二元交叉熵相同，GAN 的判別器也用它（2.8）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：3 個像素 \(x=(1,0,0.5)\)，重建 \(\hat x=(0.9,0.2,0.5)\) <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>MSE</strong>：\(\big[(1-0.9)^2+(0-0.2)^2+(0.5-0.5)^2\big]/3=(0.01+0.04+0)/3\approx0.0167\)。</li>
+      <li><strong>BCE 第 1 個像素</strong>：\(x=1\) → \(-\ln0.9\approx0.105\)。</li>
+      <li><strong>BCE 第 2 個像素</strong>：\(x=0\) → \(-\ln(1-0.2)=-\ln0.8\approx0.223\)。</li>
+      <li><strong>BCE 第 3 個像素</strong>：\(x=0.5\) → \(-[0.5\ln0.5+0.5\ln0.5]=\ln2\approx0.693\)。
+        <span class="why">目標是 0.5 時，就算預測完全正確，BCE 也不是 0（最小值是 ln 2）；只看「相對大小」比較，不影響訓練方向。</span></li>
+      <li><strong>平均</strong>：\((0.105+0.223+0.693)/3\approx0.341\)。</li>
+      <li><strong>異常偵測</strong>：若正常蘋果的重建 MSE 都在 0.01～0.03，門檻設 0.05；一顆 MSE 0.2 的蘋果 → 異常。</li>
+    </ol>
+  </div>
+
+  <h3>2.3 Autoencoder 的限制</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：了解 AE 不適合做什麼。</p>
+    <p><strong>✅ 效果</strong>：<strong>有損壓縮</strong>、<strong>資料特定性</strong>；而且潛在空間不連續，不能拿來生成新圖（→ VAE）。</p>
+  </div>
+  <ul>
+    <li><strong>有損壓縮（lossy）</strong>：解壓縮後的輸出品質會比原始資料差</li>
+    <li><strong>資料特定性（data-specific）</strong>：只能學到特定領域的表徵；例：用 MNIST（手寫數字）訓練 → 用在手寫字母上 (X)</li>
+  </ul>
+
+  <h3>2.4 Variational Autoencoder（VAE）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：解決 AE 潛在空間<strong>不連續</strong>、無法憑空創造新圖的問題。</p>
+    <p><strong>✅ 效果</strong>：把圖片壓成<strong>機率分佈</strong>（\(\mu,\sigma\)），潛在空間<strong>連續且平滑</strong>，兩群中間的點也能解碼出合理的圖。</p>
+  </div>
+  <ul>
+    <li><strong>Autoencoder 的問題</strong>：
+      <ul>
+        <li>在 AE 中，一張圖片被壓縮成<strong>潛在空間（Latent Space）中的一個固定座標點</strong></li>
+        <li>這些點在空間中是<strong>不連續</strong>的，如果在兩個點中間隨便選一個位置解碼，通常會得到一堆無意義的雜訊 → AE 沒辦法「憑空創造」像樣的新圖片</li>
+      </ul>
+    </li>
+    <li>VAE <strong>不把圖片壓縮成一個點，而是壓縮成一個機率分佈</strong>：告訴解碼器「這張圖片的特徵大概在這個範圍」→ 使得潛在空間變得連續且平滑</li>
+    <li>比喻：<strong>AE 記住的是標準答案（死背）；VAE 學會的是規律和範圍（融會貫通）</strong></li>
+    <li><strong>VAE 怎麼把圖片壓成「一個範圍」</strong>：輸入一張圖片時，編碼器會輸出兩個向量
+      <ul>
+        <li><strong>平均值向量 \(\mu\)</strong>：特徵的中心位置</li>
+        <li><strong>標準差向量 \(\sigma\)</strong>：特徵的變異範圍</li>
+        <li>最終的潛在向量 <strong>\(z=\mu+\sigma\odot\varepsilon\)</strong>，\(\varepsilon\) 是從標準常態分佈中隨機抽樣的雜訊（最終結果 = 中心點 + 一點點隨機雜訊）</li>
+        <li>解碼器從這個帶有雜訊的 z 中試圖還原原始圖片；因為 z 每次都有點不一樣，這<strong>迫使解碼器必須學會解讀該「區域」的特徵</strong>，而不是死記某個座標</li>
+      </ul>
+    </li>
+    <li><span class="tag chk">待確認</span>講義 PDF 中 \(\mu\)、\(\sigma\)、\(\varepsilon\) 的希臘字母無法擷取（顯示成亂碼），依上下文判斷為平均值、標準差與雜訊</li>
+  </ul>
+
+  <div class="widget" id="w-latent">
+    <p class="w-title">AE vs VAE：潛在空間中間的點能不能解碼？</p>
+    <p class="w-desc"><span class="tag add">補充</span>二維潛在空間，左群是「1」、右群是「7」的訓練圖。AE 每張圖是一個點；VAE 每張圖是一團分佈。拉動滑桿在兩群之間移動紅點，看那裡有沒有被「訓練過」（覆蓋度越高，解碼器越知道怎麼畫）。</p>
+    <div class="controls">
+      <div class="seg"><button class="btn" type="button" data-lt="ae" aria-pressed="false">AE（點）</button><button class="btn" type="button" data-lt="vae" aria-pressed="true">VAE（分佈）</button></div>
+      <label>從 1 走到 7 <input type="range" id="lt-t" min="0" max="1" step="0.05" value="0.5"> <span class="val" data-for="lt-t"></span></label>
+    </div>
+    <div class="canvas-wrap"><canvas id="lt-canvas"></canvas></div>
+    <div class="readout" id="lt-out"></div>
+  </div>
+
+  <h3>2.5 重參數化與 VAE 的損失函數</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓「抽樣」這一步也能反向傳播；並用 KL 把潛在空間整理得連續。</p>
+    <p><strong>✅ 效果</strong>：<strong>重參數化</strong>把隨機性移到 \(\varepsilon\)，z 對 \(\mu,\sigma\) 可微；Loss = <strong>重建 ＋ KL</strong>，兩項拔河。</p>
+  </div>
+  <ul>
+    <li><strong>為什麼 z 要寫成 \(\mu+\sigma\odot\varepsilon\)？（Extra）</strong>
+      <ul>
+        <li>\(\varepsilon\) 代表「距離中心幾個標準差」：從中心 \(\mu\) 出發，走 \(\varepsilon\) 個標準差，結果就是以 \(\mu\) 為中心、標準差為 \(\sigma\) 的常態分佈</li>
+        <li>那為什麼不直接從這個分佈抽？
+          <ul>
+            <li>直接抽樣：z 是亂數產生器「吐」出來的數字，跟 \(\mu\) 之間沒有算式，算不出「\(\mu\) 改一點，z 改多少」</li>
+            <li>拆出 \(\varepsilon\)：z 變成用 \(\mu\) 算出來的；把這次抽到的 \(\varepsilon=1.2\) 固定住，只改 \(\mu\)：\(z=2+0.5\times1.2=2.6\) → \(z=2.1+0.5\times1.2=2.7\)（\(\mu\) +0.1，z 就 +0.1）</li>
+          </ul>
+        </li>
+        <li>訓練要知道「\(\mu\) 改一點，loss 怎麼變」，只有第二種寫法算得出來；這叫<strong>重參數化（Reparameterization Trick）</strong></li>
+      </ul>
+    </li>
+    <li><strong>損失函數的拔河</strong>：VAE 的損失函數 <strong>Loss = Loss<sub>Reconstruction</sub> + Loss<sub>KL</sub></strong>
+      <ul>
+        <li><strong>Reconstruction Loss</strong>：希望輸出跟輸入越像越好；這會讓分佈的標準差 \(\sigma\) 趨近於 0，試圖<strong>退化回傳統的 AE</strong></li>
+        <li><strong>KL Divergence</strong>：扮演<strong>正則化</strong>的角色，強迫潛在空間的分佈長得像<strong>標準常態分佈（Mean = 0, Std = 1）</strong>；使不同的資料點在空間中排列得比較緊密、均勻，消除資料之間的斷層</li>
+      </ul>
+    </li>
+    <li><strong>VAE 的平滑轉換</strong>：在潛在空間中從「1」走到「7」，沿途每一點解碼出來都是合理的數字（示意圖）</li>
+  </ul>
+
+  <h4 class="formula-head">公式：重參數化與 VAE loss</h4>
+  $$z=\mu+\sigma\odot\varepsilon,\quad \varepsilon\sim\mathcal N(0,I),\qquad \frac{\partial z}{\partial\mu}=1,\quad \frac{\partial z}{\partial\sigma}=\varepsilon$$
+  $$\mathcal L=\underbrace{\|x-\hat x\|^2}_{\text{Reconstruction}}+\underbrace{\text{KL}\big(\mathcal N(\mu,\sigma^2)\,\|\,\mathcal N(0,1)\big)}_{\text{正則化}},\qquad \text{KL}=\tfrac12\sum_j\big(\mu_j^2+\sigma_j^2-1-\ln\sigma_j^2\big)$$
+  <ul>
+    <li>\(\odot\)：逐元素相乘；偏微分與 KL 的閉式解是 <span class="tag add">補充</span></li>
+    <li>KL 在 \(\mu=0,\sigma=1\) 時最小（= 0）：\(\mu\) 偏離 0 或 \(\sigma\) 偏離 1 都會被罰</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：讓 VAE 可以用梯度下降訓練，並同時兼顧「重建得像」和「潛在空間連續」。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>生成時直接從 \(\mathcal N(0,1)\) 抽 z 丟進解碼器：因為 KL 把所有資料的分佈都拉到 N(0,1) 附近，抽到的 z 大多落在解碼器學過的區域。</li>
+      <li>LDM 的 VAE（2.14）就是用這個 loss 訓練的。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的 \(\mu=2\)、\(\sigma=0.5\)、\(\varepsilon=1.2\)</p>
+    <ol>
+      <li><strong>算 z</strong>：\(z=2+0.5\times1.2=2.6\)。</li>
+      <li><strong>只改 \(\mu\)</strong>（\(\varepsilon\) 固定）：\(\mu=2.1\) → \(z=2.1+0.6=2.7\)；\(\Delta z/\Delta\mu=0.1/0.1=1\)。
+        <span class="why">z 是 \(\mu\) 的一次函數，斜率 1，梯度可以直接傳回 \(\mu\)。</span></li>
+      <li><strong>只改 \(\sigma\)</strong> <span class="tag add">補充</span>：\(\sigma=0.6\) → \(z=2+0.6\times1.2=2.72\)；\(\Delta z/\Delta\sigma=0.12/0.1=1.2=\varepsilon\)。</li>
+      <li><strong>KL</strong> <span class="tag add">補充</span>：\(\tfrac12(2^2+0.5^2-1-\ln0.25)=\tfrac12(4+0.25-1+1.386)\approx2.32\)。
+        <span class="why">\(\mu=2\) 離中心太遠、\(\sigma=0.5\) 太窄，KL 都要罰；若改成 \(\mu=0,\sigma=1\)，KL = 0。</span></li>
+      <li><strong>拔河</strong>：重建項希望 \(\sigma\to0\)（z 固定，最好重建），但 \(\sigma\to0\) 時 \(-\ln\sigma^2\to\infty\)，KL 爆掉，所以 \(\sigma\) 會停在中間。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-reparam">
+    <p class="w-title">重參數化：z = μ + σ·ε</p>
+    <p class="w-desc">講義例子 \(\mu=2\)、\(\sigma=0.5\)、\(\varepsilon=1.2\) → \(z=2.6\)。藍色曲線是 \(\mathcal N(\mu,\sigma^2)\)，灰色虛線是標準常態 N(0, 1)；KL 越大，兩條差越多 <span class="tag add">補充</span>。</p>
+    <div class="controls">
+      <label>μ <input type="range" id="rp-m" min="-3" max="3" step="0.1" value="2"> <span class="val" data-for="rp-m"></span></label>
+      <label>σ <input type="range" id="rp-s" min="0.1" max="2" step="0.05" value="0.5"> <span class="val" data-for="rp-s"></span></label>
+      <label>ε <input type="range" id="rp-e" min="-2.5" max="2.5" step="0.1" value="1.2"> <span class="val" data-for="rp-e"></span></label>
+    </div>
+    <div class="canvas-wrap"><canvas id="rp-canvas"></canvas></div>
+    <div class="readout" id="rp-out"></div>
+  </div>
+
+  <h3>2.6 VAE 的缺點：模糊</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：解釋 VAE 生成的圖為什麼通常比較模糊。</p>
+    <p><strong>✅ 效果</strong>：同一個 z 可能對應好幾種圖，<strong>MSE 的最佳解是取平均</strong> → 像兩張照片半透明疊在一起。</p>
+  </div>
+  <ul>
+    <li>生成的圖片通常比較模糊
+      <ul>
+        <li>同一個 z 可能對應好幾種圖；MSE 的最佳解是取平均</li>
+        <li>例：這一區的訓練照片有的頭髮偏左、有的偏右；模型就輸出兩者的平均，像兩張照片半透明疊在一起，所以變糊</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：MSE 的最佳解是平均 <span class="tag add">補充</span></h4>
+  $$\arg\min_{c}\ \frac1N\sum_{k=1}^{N}(y_k-c)^2=\frac1N\sum_{k=1}^{N}y_k$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用數學說明「模糊」不是訓練不夠，而是 MSE 本身的性質。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>GAN 改用判別器判斷「像不像真的」，不逐像素平均，所以清晰（2.8）；講義的行銷素材例子也顯示「只用逐像素損失會模糊，加了判別器才清楚」。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：同一個 z 對應兩張訓練圖，某像素分別是 0（頭髮在左）和 1（頭髮在右） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>輸出 0</strong>：MSE = \([(0-0)^2+(1-0)^2]/2=0.5\)。</li>
+      <li><strong>輸出 1</strong>：MSE = \([(0-1)^2+(1-1)^2]/2=0.5\)。</li>
+      <li><strong>輸出 0.5</strong>：MSE = \([0.25+0.25]/2=0.25\)，最小。
+        <span class="why">模型被 MSE 鼓勵輸出 0.5：既不是左、也不是右，而是半透明的灰，畫面就糊了。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.7 GAN：概念與應用</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：生成比 VAE 更清晰的圖片。</p>
+    <p><strong>✅ 效果</strong>：用<strong>兩個網路互相較勁</strong>（一個畫假圖、一個抓假圖），<strong>不再逐像素比對</strong>，生成的圖清晰得多；應用非常廣。</p>
+  </div>
+  <ul>
+    <li><strong>生成對抗網路（Generative Adversarial Network, GAN）</strong>用兩個網路互相較勁：一個負責畫假圖，一個負責抓假圖；不再逐像素比對，所以生成的圖比 VAE 清晰得多</li>
+    <li>講義範例：DeepMind 的 BigGAN；Progressive Growing of GANs 生成的人臉（2017）；Generative Adversarial Nets（2014）的樣本（黃框為訓練集中最相似的真實圖片，用來證明 GAN 沒有死背訓練資料）</li>
+    <li><strong>影像到影像轉換（Image-to-Image）</strong>：pix2pix 把白天城市景觀轉為夜景、素描轉為彩色照片（2016）</li>
+    <li><strong>文字到影像轉換（Text-to-Image）</strong>：StackGAN 由文字描述生成鳥類照片（2016）</li>
+    <li><strong>語意圖到照片轉換（Semantic-to-Photo）</strong>：語意圖生成城市景觀照片（2017）</li>
+    <li><strong>超解析度（SRGAN）</strong></li>
+    <li><strong>用比喻理解 GAN</strong>：偽鈔製造者 vs 鑑定專家；一開始做得很差 → 慢慢進步（「你差點就騙過我了」）→ 雙方都越來越強</li>
+    <li><strong>兩個組成部分</strong>：偽鈔製造者就是<strong>生成器（Generator）</strong>，鑑定專家就是<strong>判別器（Discriminator）</strong>
+      <ul>
+        <li>生成器的任務是接收一個<strong>隨機雜訊向量 z</strong>，把它轉換成一筆合成樣本</li>
+        <li>判別器的任務是同時接收真實樣本與生成樣本，<strong>判斷每一筆是真的還是假的</strong></li>
+      </ul>
+    </li>
+    <li><strong>GAN 的實際應用</strong>：創意產業（藝術、音樂、設計，例如 ArcaneGAN）、Deepfakes（在影片中複製臉部風格）、資訊安全（用合成資料保護隱私）、醫療應用（資料擴增與藥物開發）、攝影（場景強化、去雨 de-raining、影像編輯）、影片壓縮（NVIDIA Maxine）、行銷素材、自動駕駛
+      <ul>
+        <li><strong>醫療</strong>：藥物開發，GAN 能快速生成新的生物成分，同時測試多個假設；資料擴增，研究以 GAN 擴增肝臟病灶 CT 影像，讓病灶分類器的<strong>敏感度與特異度分別從 78.6%、88.4% 提升至 85.7% 與 92.4%</strong>（Frid-Adar et al., 2018）</li>
+        <li><strong>NVIDIA Maxine</strong>：接收端的 GAN 利用第一張影像與臉部關鍵點，在本地 GPU 上重建後續畫面；<strong>每格只傳臉部關鍵點</strong></li>
+        <li><strong>行銷素材</strong>：只拍一張照片，就能生成同一位模特兒的各種姿勢；比較第 6～7 欄和第 8～9 欄：只用逐像素損失會模糊，加了判別器 D 後細節才清楚（Pose Guided Person Image Generation, 2017）</li>
+        <li><strong>自動駕駛</strong>：影像轉換（白天轉夜晚、電腦合成的街景轉成真實風格），擴增難以收集的駕駛情境資料</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h3>2.8 GAN 的損失函數（直覺版）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：定義 D 和 G 各自要最佳化什麼。</p>
+    <p><strong>✅ 效果</strong>：D 做二元分類（BCE）；G 把假圖標成「真」再算 BCE；兩邊目標相反，所以叫<strong>對抗</strong>。</p>
+  </div>
+  <ul>
+    <li>判別器 D 輸出「這張是真圖的機率」，本質上是<strong>二元分類（BCE）</strong>
+      <ul><li>真圖：希望 \(D(x)\to1\)；假圖：希望 \(D(G(z))\to0\)</li></ul>
+    </li>
+    <li>生成器 G 希望 \(D(G(z))\to1\)；做法：<strong>把假圖的標籤設成「真」，再算 BCE</strong></li>
+    <li>兩邊目標相反，所以叫「<strong>對抗（Adversarial）</strong>」</li>
+    <li>對照 VAE：VAE 用 MSE 逐像素比對，GAN 讓 D 判斷「像不像真的」，所以細節較銳利</li>
+  </ul>
+
+  <h4 class="formula-head">公式：D 與 G 的 BCE</h4>
+  $$\mathcal L_D=-\big[\ln D(x)+\ln\big(1-D(G(z))\big)\big],\qquad \mathcal L_G=-\ln D(G(z))$$
+  <ul>
+    <li>\(\mathcal L_D\)：真圖標籤 1、假圖標籤 0 的 BCE 相加</li>
+    <li>\(\mathcal L_G\)：假圖但標籤設成 1 的 BCE（訓練 G 時 D 凍結）</li>
+    <li><span class="tag add">補充</span>原論文寫成 minimax：\(\min_G\max_D\ \mathbb E[\ln D(x)]+\mathbb E[\ln(1-D(G(z)))]\)；上面的 \(\mathcal L_G\) 是實務上常用、梯度比較大的版本（講義的做法）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把「抓假圖」和「騙過判別器」寫成可以訓練的 loss。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>理解平衡點：D 輸出 0.5 時，兩個 loss 都是 \(\ln2\approx0.693\) 附近，不再下降（2.9）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：D(x) = 0.9、D(G(z)) = 0.2 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>D 看真圖</strong>：標籤 1 → \(-\ln0.9\approx0.105\)（判得不錯）。</li>
+      <li><strong>D 看假圖</strong>：標籤 0 → \(-\ln(1-0.2)=-\ln0.8\approx0.223\)。</li>
+      <li><strong>\(\mathcal L_D\)</strong> \(\approx0.105+0.223\approx0.329\)，D 很強。</li>
+      <li><strong>\(\mathcal L_G\)</strong>：假圖標籤設成 1 → \(-\ln0.2\approx1.609\)，G 被抓得很慘，梯度大，會努力改進。</li>
+      <li><strong>平衡點</strong>：D 分不出真假，\(D(x)=D(G(z))=0.5\) → \(\mathcal L_D=2\ln2\approx1.386\)、\(\mathcal L_G=\ln2\approx0.693\)。
+        <span class="why">這時 loss 並不是 0，也不會再降；所以「loss 越低越好」對 GAN 不成立。</span></li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-gan">
+    <p class="w-title">GAN 的 loss：D 和 G 在拔河</p>
+    <p class="w-desc"><span class="tag add">補充</span>拉動判別器對真圖、假圖的輸出。預設 D(x) = 0.9、D(G(z)) = 0.2 應得 <strong>L_D ≈ 0.329、L_G ≈ 1.609</strong>；按「平衡點」看兩者都是 0.5 的情況。</p>
+    <div class="controls">
+      <label>D(x) 真圖 <input type="range" id="gn-r" min="0.01" max="0.99" step="0.01" value="0.9"> <span class="val" data-for="gn-r"></span></label>
+      <label>D(G(z)) 假圖 <input type="range" id="gn-f" min="0.01" max="0.99" step="0.01" value="0.2"> <span class="val" data-for="gn-f"></span></label>
+      <button class="btn" type="button" id="gn-eq">平衡點（0.5, 0.5）</button>
+    </div>
+    <div class="bars" id="gn-bars"></div>
+    <div class="readout" id="gn-out"></div>
+  </div>
+
+  <h3>2.9 訓練 GAN</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：交替訓練 D 和 G，讓兩個網路<strong>達到平衡</strong>，而不是讓 loss 最小。</p>
+    <p><strong>✅ 效果</strong>：理論平衡點是 D 輸出 0.5；loss 不會隨品質穩定下降，要<strong>定期看圖或用 FID</strong> 判斷何時停。</p>
+  </div>
+  <ul>
+    <li>一般神經網路用梯度下降調整權重來降低損失；相比之下，GAN 的訓練<strong>出了名地困難</strong></li>
+    <li>在 GAN 中，每一次權重的改變都會影響整個動態系統的平衡</li>
+    <li>我們追求的不是最小化損失，而是讓兩個對立的網路達到<strong>平衡（Equilibrium）</strong></li>
+    <li>理論上的平衡點是判別器完全分不出真假（<strong>輸出 0.5</strong>）。但 GAN 的 loss 是兩個網路互相比較的結果，不會隨品質穩定下降，所以<strong>不能看 loss 決定何時停</strong>；實務上會定期看生成的圖，或用 <strong>FID</strong>（衡量生成圖與真實圖有多像，<strong>越低越好</strong>）來判斷</li>
+    <li><strong>訓練流程</strong>：
+      <ol>
+        <li>隨機產生一個雜訊向量</li>
+        <li>將它輸入生成器，產生一筆樣本資料</li>
+        <li>從真實資料中取一些樣本，與生成的資料混在一起</li>
+        <li>訓練判別器分類這個混合資料集，並據此更新它的權重</li>
+        <li>接著訓練生成器：產生更多隨機雜訊向量並生成合成資料；在<strong>判別器權重凍結</strong>的情況下，利用判別器的回饋來更新生成器的權重</li>
+      </ol>
+    </li>
+    <li>講義圖：GAN 訓練過程中生成結果的變化（數字 1～5 代表訓練由早到晚的不同階段）</li>
+    <li><strong>訓練上的挑戰</strong>：
+      <ul>
+        <li><strong>訓練不穩定</strong>：生成器和判別器互相追趕、來回震盪，loss 一直無法穩定下來（所以不能看 loss 判斷何時停）</li>
+        <li><strong>對超參數特別敏感</strong>：兩邊的學習率稍微失衡，一方就會壓倒另一方；例如判別器太強時，生成器幾乎學不到東西</li>
+        <li><strong>模式崩潰（Mode Collapse）</strong>：生成結果缺乏多樣性，例如訓練 MNIST 時只會畫出 1 和 7；原因是生成器找到少數幾種騙得過判別器的輸出，就一直產生這些</li>
+      </ul>
+    </li>
+    <li><span class="tag add">補充</span>為什麼第 5 步要凍結 D：G 的 loss 是透過 D 算出來的；若不凍結，反向傳播會順便改 D，等於讓 D 幫 G 放水</li>
+  </ul>
+
+  <h4 class="formula-head">公式：FID（Fréchet Inception Distance） <span class="tag add">補充</span></h4>
+  $$\text{FID}=\|\mu_r-\mu_g\|^2+\text{Tr}\big(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2}\big)$$
+  <ul>
+    <li>把真實圖與生成圖都送進預訓練的 Inception 網路取特徵，各算平均 \(\mu\) 與共變異 \(\Sigma\)，比較兩個分佈有多接近；講義只要求「越低越好」</li>
+    <li>1 維時簡化成 \((\mu_r-\mu_g)^2+(\sigma_r-\sigma_g)^2\)：平均差（像不像）＋ 散布差（多樣性夠不夠，mode collapse 時 \(\sigma_g\) 會變小）</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用一個數字衡量生成品質與多樣性，取代不可靠的 GAN loss。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>決定何時停止訓練、比較不同生成模型（Diffusion 論文也報 FID）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：1 維特徵的 FID 簡化例子 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>真實圖</strong>的特徵：平均 5、標準差 2。</li>
+      <li><strong>模型 A</strong>：平均 5.5、標準差 1.8 → \(0.5^2+0.2^2=0.29\)。</li>
+      <li><strong>模型 B（mode collapse）</strong>：平均 5、標準差 0.3（只會畫幾種）→ \(0+1.7^2=2.89\)。
+        <span class="why">平均雖然一樣，但散布太小，多樣性不足，FID 也會變高。</span></li>
+      <li><strong>結論</strong>：A 的 FID 較低，比較好。</li>
+    </ol>
+  </div>
+
+  <h3>2.10 Diffusion Models：Forward 與 Reverse</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：學會<strong>一步步去除雜訊</strong>，從純雜訊生成清晰的圖片。</p>
+    <p><strong>✅ 效果</strong>：forward 固定加雜訊（不用訓練）；reverse 訓練網路<strong>預測雜訊</strong>再減掉；品質銳利且細緻、多樣性高、訓練穩定，但要多步所以慢。</p>
+  </div>
+  <ul>
+    <li>Diffusion Model 的靈感來自於物理學中的「<strong>熱力學擴散</strong>」，例如一滴墨水滴入水中，逐漸擴散直到整杯水變混濁</li>
+    <li><strong>Forward Process／Diffusion Process</strong>：把一張清晰的圖片逐步加入雜訊，直到它變成完全無法辨識的隨機雜訊（高斯雜訊）
+      <ul>
+        <li>這是一個<strong>固定的（不需要訓練的）</strong>過程</li>
+        <li>真實圖片 \(x_0\)；在 T 個時間步長內（例如 1000 步），每一步都向圖片添加少量的高斯雜訊</li>
+        <li>到了最後一步 \(x_T\)，這張圖幾乎變成標準常態分佈的純雜訊，原始資訊幾乎完全丟失</li>
+      </ul>
+    </li>
+    <li><strong>Reverse Process／Denoising Process</strong>：訓練一個神經網路，讓它學會如何去除雜訊，一步步把隨機雜訊還原回清晰的圖片
+      <ul>
+        <li>這是<strong>模型需要訓練</strong>的部分；希望從純雜訊 \(x_T\) 開始，推導出 \(x_{T-1}\)，最終回到 \(x_0\)</li>
+        <li>模型不是直接產生圖片，而是<strong>預測圖片裡被加進了什麼樣的雜訊（Noise Prediction）</strong>，然後減去這個預測的雜訊（簡化說法），得到稍微清晰一點的圖</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：Forward 一步到位與訓練目標 <span class="tag add">補充</span></h4>
+  <p>講義只描述概念，下面是 DDPM 論文的寫法。每步雜訊量 \(\beta_t\)（例如從 0.0001 線性增加到 0.02），\(\bar\alpha_t=\prod_{s=1}^{t}(1-\beta_s)\)：</p>
+  $$x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\quad \varepsilon\sim\mathcal N(0,I),\qquad \mathcal L=\big\|\varepsilon-\varepsilon_\theta(x_t,t)\big\|^2$$
+  <ul>
+    <li>不必真的加 t 次，可以直接從 \(x_0\) 跳到任何一步 \(x_t\)：原圖權重 \(\sqrt{\bar\alpha_t}\) 越來越小、雜訊權重 \(\sqrt{1-\bar\alpha_t}\) 越來越大</li>
+    <li>\(\varepsilon_\theta\)：網路（U-Net）預測的雜訊；loss 就是「預測的雜訊 vs 真正加進去的雜訊」的 MSE</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出第 t 步的圖長什麼樣，並說明 noise prediction 怎麼訓練。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>訓練時隨機挑一個 t、一個 \(\varepsilon\)，算出 \(x_t\) 交給網路猜 \(\varepsilon\)；t 會透過 time embedding 告訴網路（2.11）。</li>
+      <li>和 VAE 的 \(z=\mu+\sigma\varepsilon\) 形式很像：都是「訊號 ＋ 縮放過的雜訊」。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：T = 1000、\(\beta\) 從 0.0001 線性增加到 0.02 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>t = 1</strong>：\(\bar\alpha\approx0.9999\) → 原圖權重 0.9999、雜訊 0.01，幾乎看不出差別。</li>
+      <li><strong>t = 100</strong>：\(\bar\alpha\approx0.897\) → 原圖 0.947、雜訊 0.321。</li>
+      <li><strong>t = 250</strong>：\(\bar\alpha\approx0.524\) → 原圖 0.724、雜訊 0.690，兩者差不多。</li>
+      <li><strong>t = 500</strong>：\(\bar\alpha\approx0.079\) → 原圖 0.280、雜訊 0.960。</li>
+      <li><strong>t = 1000</strong>：\(\bar\alpha\approx0.00004\) → 原圖 0.006、雜訊 ≈ 1，幾乎是純雜訊 \(\mathcal N(0,1)\)。
+        <span class="why">所以生成時可以直接從 \(\mathcal N(0,1)\) 抽一張雜訊當 \(x_T\) 開始往回走。</span></li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-diff">
+    <p class="w-title">Forward Process：一步步加雜訊</p>
+    <p class="w-desc"><span class="tag add">補充</span>16×16 的小蘋果圖，拉動時間步 t 看 \(x_t=\sqrt{\bar\alpha_t}x_0+\sqrt{1-\bar\alpha_t}\varepsilon\)。右邊是「完美的 noise prediction」：知道 \(\varepsilon\) 就能從 \(x_t\) 一步算回 \(x_0\)。預設 t = 250 應顯示原圖權重 <strong>0.724</strong>、雜訊權重 <strong>0.690</strong>。</p>
+    <div class="controls">
+      <label>t <input type="range" id="df-t" min="0" max="1000" step="10" value="250"> <span class="val" data-for="df-t"></span></label>
+      <label>預測雜訊的誤差 <input type="range" id="df-err" min="0" max="1" step="0.1" value="0"> <span class="val" data-for="df-err"></span></label>
+    </div>
+    <div class="row" id="df-imgs"></div>
+    <div class="readout" id="df-out"></div>
+  </div>
+
+  <h3>2.11 Diffusion 的架構</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓同一個網路能處理不同雜訊程度，並能依文字等條件生成。</p>
+    <p><strong>✅ 效果</strong>：<strong>U-Net</strong> 預測雜訊；<strong>Time Embedding</strong> 告訴網路現在是第幾步；<strong>Conditioning</strong>（CLIP ＋ Cross-Attention）引導去噪方向。</p>
+  </div>
+  <ul>
+    <li><strong>Backbone</strong>：例如 <strong>U-Net</strong>（<a href="c7.html">C7</a>）；接收一張帶有雜訊的圖 \(x_t\) 和當前的時間步 t，<strong>輸出預測的雜訊</strong>
+      <ul><li><span class="tag add">補充</span>為什麼用 U-Net：輸出（雜訊）和輸入一樣大，而且需要逐像素的精確位置，正是 U-Net 擅長的</li></ul>
+    </li>
+    <li><strong>Time Embedding</strong>：類似於 Transformer 中的 Positional Encoding（<a href="c6-2.html">C6-2</a>）
+      <ul>
+        <li>t 大：雜訊多，先猜整體輪廓</li>
+        <li>t 小：雜訊少，只修細節</li>
+      </ul>
+    </li>
+    <li><strong>Conditioning</strong>：例如用 <strong>CLIP</strong> 等模型將文字轉化為向量，並通過 <strong>Cross-Attention</strong> 機制注入到 U-Net 中，引導去噪的方向</li>
+  </ul>
+
+  <h3>2.12 Latent Diffusion Models（LDM）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：早期 Diffusion 直接在像素空間操作，<strong>計算量極大</strong>。</p>
+    <p><strong>✅ 效果</strong>：先用 <strong>VAE 編碼器</strong>把圖壓到潛在空間，在那裡加雜訊、去雜訊，再用 <strong>VAE 解碼器</strong>還原；代表模型 <strong>Stable Diffusion</strong>。</p>
+  </div>
+  <ul>
+    <li>早期的 Diffusion Models 直接在像素空間操作，計算量極大（例如 512×512 彩色圖就有約 78 萬個數值）</li>
+    <li><strong>LDM 的做法</strong>：
+      <ul>
+        <li><strong>Compression</strong>：VAE 編碼器把圖壓小（以 Stable Diffusion 1.x 為例，約 1.6 萬個數值）</li>
+        <li><strong>Diffusion</strong>：在潛在空間加雜訊、去雜訊</li>
+        <li><strong>Reconstruction</strong>：VAE 解碼器還原成圖片</li>
+      </ul>
+    </li>
+    <li><strong>生成時不需要編碼器</strong>：直接從潛在空間的雜訊開始</li>
+    <li>代表模型：<strong>Stable Diffusion</strong></li>
+  </ul>
+
+  <h4 class="formula-head">公式：LDM 省下多少數值</h4>
+  $$\text{像素空間}=512\times512\times3=786{,}432,\qquad \text{潛在空間}=64\times64\times4=16{,}384$$
+  <ul>
+    <li>64×64×4 是 Stable Diffusion 1.x 的潛在形狀（長寬各 ÷ 8、4 個通道） <span class="tag add">補充</span></li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：量化 LDM 讓每一步去噪變便宜了多少。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>Diffusion 要跑幾十到上千步，每步省 48 倍，整體才實用；這也是 2.13 比較表「Diffusion 慢」的背景。</li>
+      <li>C9 的壓縮技術（量化、蒸餾）也常用在 Stable Diffusion 上，進一步加速。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：512×512 彩色圖</p>
+    <ol>
+      <li><strong>像素空間</strong>：\(512\times512\times3=786{,}432\)，約 78 萬個數值。</li>
+      <li><strong>VAE 編碼</strong> <span class="tag add">補充</span>：長寬各 ÷ 8 → 64×64，4 個通道 → \(64\times64\times4=16{,}384\)，約 1.6 萬個。</li>
+      <li><strong>倍數</strong>：\(786{,}432\div16{,}384=48\)。
+        <span class="why">每一步 U-Net 處理的數值少了 48 倍；去噪 50 步，省下的計算量要再乘 50。</span></li>
+      <li><strong>生成</strong>：從 64×64×4 的雜訊開始去噪 → 最後只用一次 VAE 解碼器還原成 512×512×3；全程不需要編碼器。</li>
+    </ol>
+  </div>
+
+  <h3>2.13 三種生成模型比較</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：比較 VAE、GAN、Diffusion 的取捨，依需求選模型。</p>
+    <p><strong>✅ 效果</strong>：VAE 穩定快但模糊；GAN 銳利快但不穩、易 mode collapse；Diffusion 品質最好、多樣、穩定，但慢。</p>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>VAE</th><th>GAN</th><th>Diffusion</th></tr>
+      <tr><th>核心想法</th><td>壓成分佈再還原</td><td>兩個網路互相對抗</td><td>學會一步步去除雜訊</td></tr>
+      <tr><th>生成品質</th><td>較模糊</td><td>銳利</td><td>銳利且細緻</td></tr>
+      <tr><th>多樣性</th><td>高</td><td>容易 mode collapse</td><td>高</td></tr>
+      <tr><th>生成速度</th><td>快（一次產生）</td><td>快（一次產生）</td><td>慢（要多步去噪）</td></tr>
+      <tr><th>訓練穩定度</th><td>穩定</td><td>不穩定</td><td>穩定</td></tr>
+    </table>
+  </div>
+
+  <h2 id="glossary">3. 關鍵名詞表</h2>
+  <div class="table-wrap">
+    <table class="glossary">
+      <tr><th>名詞（中／英）</th><th>定義</th><th>一句話直覺解釋</th></tr>
+      <tr><td>自編碼器（Autoencoder, AE）</td><td>Encoder → Bottleneck → Decoder，重建輸入本身</td><td>壓縮再還原</td></tr>
+      <tr><td>表徵學習（Representation Learning）</td><td>自動學出資料的有用表示</td><td>學會抓重點</td></tr>
+      <tr><td>瓶頸層（Bottleneck）</td><td>中間最窄的一層，限制資訊量</td><td>沙漏的腰</td></tr>
+      <tr><td>重建誤差（Reconstruction Error）</td><td>輸入與重建結果的差距（MSE、BCE）</td><td>還原得像不像</td></tr>
+      <tr><td>潛在空間（Latent Space）</td><td>瓶頸層的向量所在的空間</td><td>圖片的「座標系」</td></tr>
+      <tr><td>異常偵測（Anomaly Detection）</td><td>只用正常資料訓練，重建不好的判為異常</td><td>沒看過的就還原不好</td></tr>
+      <tr><td>DLSS</td><td>低解析度渲染、用卷積自編碼器放大</td><td>遊戲的 AI 放大</td></tr>
+      <tr><td>變分自編碼器（VAE）</td><td>把輸入壓成分佈（μ, σ）再抽樣解碼</td><td>記範圍不記點</td></tr>
+      <tr><td>重參數化（Reparameterization Trick）</td><td>\(z=\mu+\sigma\odot\varepsilon\)，讓抽樣可微</td><td>把隨機性搬到外面</td></tr>
+      <tr><td>KL Divergence</td><td>兩個分佈的差距；VAE 用來拉向 N(0, 1)</td><td>正則化，填平斷層</td></tr>
+      <tr><td>生成對抗網路（GAN）</td><td>生成器與判別器對抗訓練</td><td>偽鈔 vs 鑑定</td></tr>
+      <tr><td>生成器（Generator）</td><td>把雜訊 z 轉成合成樣本</td><td>偽鈔製造者</td></tr>
+      <tr><td>判別器（Discriminator）</td><td>判斷樣本是真是假（BCE）</td><td>鑑定專家</td></tr>
+      <tr><td>平衡（Equilibrium）</td><td>D 分不出真假、輸出 0.5</td><td>旗鼓相當</td></tr>
+      <tr><td>FID</td><td>生成圖與真實圖特徵分佈的距離，越低越好</td><td>像不像、夠不夠多樣</td></tr>
+      <tr><td>模式崩潰（Mode Collapse）</td><td>生成器只產生少數幾種輸出</td><td>只會畫 1 和 7</td></tr>
+      <tr><td>pix2pix／StackGAN／SRGAN</td><td>影像轉影像／文字轉影像／超解析度的 GAN</td><td>GAN 的代表應用</td></tr>
+      <tr><td>擴散模型（Diffusion Model）</td><td>學習一步步去除雜訊以生成圖片</td><td>墨水倒流回一滴</td></tr>
+      <tr><td>Forward／Reverse Process</td><td>固定加雜訊／訓練去雜訊</td><td>弄髒／洗乾淨</td></tr>
+      <tr><td>雜訊預測（Noise Prediction）</td><td>網路預測被加入的雜訊，再減去它</td><td>猜出髒在哪裡</td></tr>
+      <tr><td>Time Embedding</td><td>把時間步 t 編碼成向量給網路</td><td>告訴它現在多髒</td></tr>
+      <tr><td>Conditioning（CLIP ＋ Cross-Attention）</td><td>把文字等條件注入 U-Net 引導去噪</td><td>照著題目畫</td></tr>
+      <tr><td>Latent Diffusion Model（LDM）</td><td>在 VAE 的潛在空間做擴散</td><td>在縮圖上作畫</td></tr>
+      <tr><td>Stable Diffusion</td><td>LDM 的代表模型</td><td>文字生圖</td></tr>
+    </table>
+  </div>
+
+  <h2 id="compare">4. 方法比較</h2>
+  <h3>4.1 AE vs VAE</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>AE</th><th>VAE</th></tr>
+      <tr><th>編碼結果</th><td>潛在空間中一個固定座標點</td><td>一個機率分佈（μ, σ）</td></tr>
+      <tr><th>潛在空間</th><td>不連續，中間的點解碼成雜訊</td><td>連續且平滑</td></tr>
+      <tr><th>Loss</th><td>重建誤差</td><td>重建誤差 ＋ KL</td></tr>
+      <tr><th>能否生成新圖</th><td>不行</td><td>可以（從 N(0, 1) 抽 z）</td></tr>
+      <tr><th>比喻</th><td>死背標準答案</td><td>學會規律和範圍</td></tr>
+      <tr><th>主要用途</th><td>壓縮、去雜訊、修補、檢索、異常偵測</td><td>生成、平滑插值；LDM 的壓縮器</td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 VAE vs GAN vs Diffusion（講義表）</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>VAE</th><th>GAN</th><th>Diffusion</th></tr>
+      <tr><th>核心想法</th><td>壓成分佈再還原</td><td>兩個網路互相對抗</td><td>學會一步步去除雜訊</td></tr>
+      <tr><th>生成品質</th><td>較模糊</td><td>銳利</td><td>銳利且細緻</td></tr>
+      <tr><th>多樣性</th><td>高</td><td>容易 mode collapse</td><td>高</td></tr>
+      <tr><th>生成速度</th><td>快（一次產生）</td><td>快（一次產生）</td><td>慢（要多步去噪）</td></tr>
+      <tr><th>訓練穩定度</th><td>穩定</td><td>不穩定</td><td>穩定</td></tr>
+      <tr><th>Loss <span class="tag add">補充</span></th><td>MSE ＋ KL</td><td>BCE（D、G 對抗）</td><td>預測雜訊的 MSE</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 本章的 U-Net 與 VAE 出現在哪裡 <span class="tag add">補充</span></h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th>元件</th><th>出現在</th><th>角色</th></tr>
+      <tr><td>U-Net</td><td>C7 分割、pix2pix（GAN 的生成器）、Diffusion 的骨幹</td><td>輸出和輸入一樣大、需要精確位置的任務</td></tr>
+      <tr><td>VAE</td><td>本章 2.4、LDM（Stable Diffusion）</td><td>生成模型／把圖壓到潛在空間的壓縮器</td></tr>
+      <tr><td>Cross-Attention</td><td>C6-2 DETR、Diffusion 的 conditioning</td><td>讓一組向量去「查詢」另一組</td></tr>
+    </table>
+  </div>
+
+  <h2 id="figures">5. 圖表說明</h2>
+  <ul>
+    <li><strong>Autoencoder 架構圖</strong>：輸入 → Encoder（越來越窄）→ Bottleneck → Decoder（越來越寬）→ 輸出，輸入輸出同樣大小；<a href="#w-ae">2.1 的元件</a>示意瓶頸大小的影響。</li>
+    <li><strong>AE 應用圖</strong>：去雜訊（雜訊圖 → 乾淨圖）、修補（缺塊 → 完整）。</li>
+    <li><strong>DLSS 圖</strong>：低解析度渲染的遊戲畫面 → DLSS → 4K 畫面。</li>
+    <li><strong>AE vs VAE 潛在空間圖</strong>（Nano Banana Pro 繪）：AE 的點分散、中間空白（???）；VAE 的每群是一團分佈、彼此相連；<a href="#w-latent">2.4 的元件</a>重現這個對比。</li>
+    <li><strong>VAE 架構圖</strong>：Encoder 輸出 μ 與 σ → 加上 ε 抽樣得到 z → Decoder。</li>
+    <li><strong>VAE 平滑轉換圖</strong>：潛在空間從 1 走到 7，每一格都是合理的數字（示意）。</li>
+    <li><strong>VAE 模糊圖</strong>：頭髮偏左與偏右的兩張臉平均成一張半透明的模糊臉。</li>
+    <li><strong>GAN 範例圖</strong>：BigGAN 生成的物體、Progressive GAN 的人臉、原始 GAN 的樣本（黃框是最相似的真實圖）、pix2pix、StackGAN、語意圖轉照片、SRGAN。</li>
+    <li><strong>偽鈔比喻圖</strong>：偽鈔製造者與鑑定專家，四格漫畫式地一起變強。</li>
+    <li><strong>基本 GAN 架構圖</strong>：雜訊 z → Generator → 假樣本；真樣本與假樣本 → Discriminator → 真／假。</li>
+    <li><strong>訓練流程圖</strong>（5 張）：依序點亮雜訊、生成、混合、訓練 D、凍結 D 訓練 G 的部分。</li>
+    <li><strong>訓練進度圖</strong>：1～5 階段的生成結果從雜訊逐漸變成數字。</li>
+    <li><strong>Diffusion Forward／Reverse 圖</strong>：\(x_0\to x_1\to\cdots\to x_T\) 越來越雜；反方向越來越清晰；<a href="#w-diff">2.10 的元件</a>可拉動 t。</li>
+    <li><strong>Diffusion 架構圖</strong>：U-Net 輸入 \(x_t\) 與 t，文字經 CLIP 從側邊以 cross-attention 注入。</li>
+    <li><strong>LDM 圖</strong>：像素空間 → VAE Encoder → 潛在空間（擴散與去噪）→ VAE Decoder → 像素空間；文字等條件從右側注入。</li>
+  </ul>
+
+  <h2 id="traps">6. 常見觀念陷阱</h2>
+  <ul>
+    <li><strong>AE 是非監督式</strong>：不需要標籤，目標就是輸入本身。</li>
+    <li><strong>AE 的輸入與輸出維度相同</strong>；壓縮發生在中間的瓶頸層。</li>
+    <li><strong>用 BCE 當重建誤差前，像素要正規化到 [0, 1]</strong>。</li>
+    <li><strong>異常偵測只用正常資料訓練</strong>，不是用異常資料訓練。</li>
+    <li><strong>AE 不能拿來生成</strong>：潛在空間不連續；VAE 才能。</li>
+    <li><strong>VAE 的編碼器輸出 μ 和 σ</strong>（兩個向量），不是直接輸出 z。</li>
+    <li><strong>重參數化的目的是讓梯度能傳回 μ、σ</strong>，不是為了增加隨機性。</li>
+    <li><strong>KL 是正則化</strong>，拉向 N(0, 1)；重建項反而會把 σ 推向 0。</li>
+    <li><strong>VAE 模糊的原因是 MSE 取平均</strong>，不是解析度不夠。</li>
+    <li><strong>GAN 訓練 G 時要凍結 D</strong>；G 的標籤設成「真」。</li>
+    <li><strong>GAN 的平衡點是 D 輸出 0.5</strong>，不是 loss = 0；不能看 loss 判斷何時停，要看圖或 FID（越低越好）。</li>
+    <li><strong>Mode collapse 是多樣性不足</strong>，不是畫得模糊。</li>
+    <li><strong>Diffusion 的 forward 不用訓練</strong>，reverse 才要；網路預測的是<strong>雜訊</strong>，不是直接預測圖片。</li>
+    <li><strong>LDM 生成時不需要 VAE 編碼器</strong>，只用解碼器。</li>
+    <li><strong>Diffusion 慢是因為要多步去噪</strong>，不是因為訓練不穩。</li>
+  </ul>
+
+  <h2 id="quiz">7. 自我測驗</h2>
+  <div class="quiz" data-answer="C">
+    <p class="q">1.（選擇）關於 Autoencoder，下列何者正確？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 需要人工標註的類別標籤</button><button data-opt="B">(B) 輸出的維度比輸入小</button>
+      <button data-opt="C">(C) 訓練的目標資料與輸入資料相同，loss 是重建誤差</button><button data-opt="D">(D) 可以直接從潛在空間任意取點生成合理的新圖</button>
+    </div>
+    <div class="explain" hidden><strong>(C)</strong>。(A) AE 是非監督式；(B) 輸入輸出維度相同，瓶頸在中間；(D) 那是 VAE，AE 的潛在空間不連續。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">2.（簡答）如何用 Autoencoder 做異常偵測？</p>
+    <details class="answer"><summary>看解答</summary><div>只用正常資料訓練 AE，讓它學會重建正常樣本。測試時計算重建誤差：正常樣本重建得好、誤差小；異常樣本模型沒看過，重建不好、誤差大，超過門檻就判定為異常。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">3.（計算）VAE 編碼器輸出 \(\mu=-1\)、\(\sigma=2\)，抽到 \(\varepsilon=0.5\)。求 z，並說明 \(\partial z/\partial\mu\) 與 \(\partial z/\partial\sigma\)。</p>
+    <details class="answer"><summary>看解答</summary><div>\(z=-1+2\times0.5=0\)。\(\partial z/\partial\mu=1\)、\(\partial z/\partial\sigma=\varepsilon=0.5\)。因為重參數化把隨機性放在 \(\varepsilon\)，z 是 \(\mu,\sigma\) 的確定函數，梯度才能傳回去。可在 <a href="#w-reparam">2.5 的元件</a>驗算。</div></details>
+  </div>
+  <div class="quiz" data-answer="B">
+    <p class="q">4.（選擇）VAE 損失函數中的 KL Divergence 的主要作用是？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 讓輸出和輸入越像越好</button><button data-opt="B">(B) 正則化，強迫潛在分佈接近標準常態分佈，使潛在空間連續</button>
+      <button data-opt="C">(C) 讓 σ 趨近 0</button><button data-opt="D">(D) 判斷生成圖是真是假</button>
+    </div>
+    <div class="explain" hidden><strong>(B)</strong>。(A)(C) 是重建誤差的作用；(D) 是 GAN 判別器。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">5.（計算）判別器對真圖輸出 0.8、對假圖輸出 0.4。求判別器 loss 與生成器 loss（用自然對數）。</p>
+    <details class="answer"><summary>看解答</summary><div>\(\mathcal L_D=-\ln0.8-\ln(1-0.4)=0.223+0.511=0.734\)。\(\mathcal L_G=-\ln0.4\approx0.916\)。可在 <a href="#w-gan">2.8 的元件</a>驗算。</div></details>
+  </div>
+  <div class="quiz" data-answer="D">
+    <p class="q">6.（選擇）GAN 訓練時只會生成數字 1 和 7，這個現象稱為？</p>
+    <div class="opts">
+      <button data-opt="A">(A) Overfitting</button><button data-opt="B">(B) 梯度消失</button>
+      <button data-opt="C">(C) Checkerboard artifacts</button><button data-opt="D">(D) Mode Collapse</button>
+    </div>
+    <div class="explain" hidden><strong>(D)</strong>。生成器找到少數幾種騙得過判別器的輸出就一直產生，多樣性不足。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">7.（簡答）為什麼 GAN 不能用 loss 判斷何時停止訓練？實務上怎麼做？</p>
+    <details class="answer"><summary>看解答</summary><div>GAN 的 loss 是生成器與判別器互相比較的結果，兩者互相追趕、來回震盪，不會隨生成品質穩定下降；目標是平衡（判別器輸出 0.5），不是最小化 loss。實務上定期看生成的圖，或計算 FID（越低越好）。</div></details>
+  </div>
+  <div class="quiz" data-answer="A">
+    <p class="q">8.（選擇）關於 Diffusion Model，下列何者正確？</p>
+    <div class="opts">
+      <button data-opt="A">(A) Forward process 是固定的、不需要訓練；模型學習預測被加入的雜訊</button><button data-opt="B">(B) Reverse process 不需要訓練</button>
+      <button data-opt="C">(C) 生成速度比 GAN 快，因為只需一次前向傳遞</button><button data-opt="D">(D) LDM 生成圖片時需要 VAE 編碼器</button>
+    </div>
+    <div class="explain" hidden><strong>(A)</strong>。(B) reverse 才要訓練；(C) Diffusion 要多步去噪，較慢；(D) 生成時直接從潛在雜訊開始，只需要解碼器。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">9.（簡答）Latent Diffusion Model 為什麼比直接在像素空間做 Diffusion 有效率？</p>
+    <details class="answer"><summary>看解答</summary><div>像素空間的數值很多（512×512×3 約 78 萬），每一步去噪都很貴。LDM 先用 VAE 編碼器把圖壓到潛在空間（Stable Diffusion 1.x 約 1.6 萬，少 48 倍），在潛在空間加雜訊、去雜訊，最後才用 VAE 解碼器還原成圖片。</div></details>
+  </div>
+
+  <footer>講義來源：<a href="https://drive.google.com/file/d/1wtAaY7ECCE1Ple7-wM_bK0evNIbRpPgN/view" target="_blank" rel="noopener">c8_autoencoders_and_GAN_full.pdf</a> · 上一章：<a href="c7.html">C7 影像分割</a> · 下一章：<a href="c9.html">C9 網路壓縮</a></footer>
+</main>
+</div>
+</body>
+</html>

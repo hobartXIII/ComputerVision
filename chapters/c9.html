@@ -1,0 +1,844 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C9 網路壓縮</title>
+  <meta name="description" content="電腦視覺 C9：Network Pruning（weight／neuron、APoZ、彩券假說）、Knowledge Distillation（溫度、soft label）、Quantization（對稱／非對稱、PTQ／QAT、STE）、Weight Clustering、Dynamic Computation">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+  <script defer src="../assets/highlighter.js"></script>
+  <script defer src="../assets/common.js"></script>
+  <script defer src="c9.js"></script>
+</head>
+<body data-chapter="c9">
+<div class="layout">
+<nav class="toc" aria-label="本頁目錄"></nav>
+<main>
+  <p class="eyebrow">C9 · 講義：c10_network_compression（檔名為 c10，課程順序為第 9 份）</p>
+  <h1>🗜️ 網路壓縮（Network Compression）</h1>
+
+  <h2 id="story">📖 故事版：第 9 集：把大腦塞進小晶片</h2>
+  <div class="story">
+    <h4>場景 1｜放不進採收車</h4>
+    <p>採收車上的晶片記憶體很小、電池有限，還要即時判斷，不能把每張照片傳回雲端（太慢，也有隱私問題）。小視的模型有 1 億個參數，每個用 32-bit 浮點數存，就是 \(10^8\times4\) bytes ≈ <strong>381.47 MB</strong>。它需要<strong>網路壓縮（Network Compression）</strong>：讓模型變小、變快，又盡量不掉準確率。</p>
+    <p>小視先想：「為什麼大模型裡會有多餘的東西？」講義說深度網路通常是<strong>過度參數化（Overparameterization）</strong>的：參數比實際需要的多很多，大模型比較好訓練，但訓練完很多參數其實沒在做事，可以拿掉。</p>
+
+    <h4>場景 2｜剪枝：剪權重還是剪神經元？</h4>
+    <p>第一招是<strong>網路剪枝（Network Pruning）</strong>：拿訓練好的大模型，評估每個權重或神經元的<strong>重要性</strong>，把不重要的剪掉，再<strong>微調（fine-tune）</strong>讓準確率回來；可以反覆好幾輪，每次剪一點，不要一次剪太多。</p>
+    <p>小視先試 <strong>Weight Pruning</strong>：絕對值很小的權重設成 0。準確率幾乎沒掉，可是速度沒變快。原因是剪完的形狀不規則（<strong>非結構化</strong>），矩陣還是一樣大、只是很多 0；GPU 擅長算整塊矩陣，要靠 CSR 這種稀疏格式另外記位置，講義的圖顯示稀疏度到 75% 左右，加速比還小於 1。小視算了一個 4×4 的例子：剪掉一半，CSR 要存 8 個值 ＋ 8 個欄位 ＋ 5 個列指標 = 21 個數，比原本 16 個還多。</p>
+    <p>改成 <strong>Neuron（Filter）Pruning</strong>：整個神經元或整個濾波器拿掉，矩陣直接變小（<strong>結構化</strong>），一般硬體就能加速。</p>
+
+    <h4>場景 3｜哪個神經元沒在做事：APoZ</h4>
+    <p>要剪哪個神經元？小視用 <strong>APoZ（Average Percentage of Zeros）</strong>：看一個神經元在很多筆資料上輸出 0 的比例（ReLU 之後）。某個神經元在 1000 張圖中有 950 次輸出 0，APoZ = 95%，它幾乎沒在傳遞資訊，優先剪掉。</p>
+
+    <h4>場景 4｜為什麼不直接訓練一個小模型？</h4>
+    <p>阿明問：「既然最後要小模型，一開始就訓練小的不就好了？」小視說：小模型通常比較難訓練。<strong>彩券假說（Lottery Ticket Hypothesis）</strong>的解釋是：大網路裡有很多子網路，就像買了很多張彩券，總有一張會中獎；剪枝就是找出那張中獎的子網路。實驗中把剪完的結構<strong>恢復成原本的初始權重</strong>重新訓練，能訓練得好；換成<strong>新的隨機初始化</strong>就不行。</p>
+    <p>不過 Liu 等人（2019）的研究得到不一樣的結論：有些情況下，剪完的結構直接隨機初始化從頭訓練，也能和剪枝微調一樣好，重點是「結構」本身。兩派結論不同，講義兩者都介紹。</p>
+
+    <h4>場景 5｜請老師教：知識蒸餾</h4>
+    <p>第二招是<strong>知識蒸餾（Knowledge Distillation, KD）</strong>：先訓練一個大的<strong>老師模型（Teacher）</strong>，再讓小的<strong>學生模型（Student）</strong>學老師的輸出。老師給的不是「這是蘋果」的 one-hot，而是<strong>軟標籤（soft labels）</strong>，例如 [蘋果 0.8, 番茄 0.15, 球 0.05]：學生同時學到「蘋果有點像番茄」這種類別之間的關係。</p>
+    <p>可是老師太有自信時，軟標籤幾乎就是 one-hot。小視把老師的 logits [5, 2, 0] 除以<strong>溫度（Temperature）T</strong> 再做 softmax：T = 1 時是 [0.946, 0.047, 0.006]；T = 5 時變成 [0.52, 0.29, 0.19]，分佈變平，小的機率也看得到了。Loss 是 \(\alpha\cdot\text{CE}(\text{真實標籤})+(1-\alpha)\cdot T^2\cdot\text{KL}(\text{老師}\|\text{學生})\)，乘 \(T^2\) 是為了補回除以 T 後變小的梯度。</p>
+
+    <h4>場景 6｜少用幾個 bit：量化</h4>
+    <p>第三招是<strong>量化（Quantization）</strong>：把 32-bit 浮點數改用 8-bit 整數存，記憶體變 1/4，381.47 MB → 95.37 MB；整數運算也比浮點快、省電。</p>
+    <p>做法是找一個<strong>縮放因子 S（scale）</strong>：<strong>對稱量化</strong> \(S=\max(|x_{min}|,|x_{max}|)/(2^{b-1}-1)\)，0 對到 0；<strong>非對稱量化</strong> \(S=(x_{max}-x_{min})/(2^b-1)\)，再加一個<strong>零點 Z（zero point）</strong>，適合 ReLU 之後全是正數的資料，範圍不浪費。小視算：權重範圍 [−1.2, 2.54]，對稱 8-bit 的 S = 2.54/127 = 0.02；非對稱的 S = 3.74/255 ≈ 0.0147、Z = 82。</p>
+
+    <h4>場景 7｜訓練時就先習慣：QAT 與 STE</h4>
+    <p>直接把訓練好的模型量化，叫 <strong>PTQ（Post-Training Quantization）</strong>：快，只要一小批<strong>校正資料（calibration set）</strong>決定範圍；但 bit 數很少時準確率掉很多。<strong>QAT（Quantization-Aware Training）</strong>在訓練時就插入<strong>假量化（fake quantization）</strong>：前向傳播時先量化再還原，例如 3.14159 用 S = 0.1 → round(31.4159) = 31 → 3.1，讓模型提早適應誤差。</p>
+    <p>問題是 round 的梯度幾乎處處是 0，訓練不動。<strong>STE（Straight-Through Estimator）</strong>的做法是：反向傳播時假裝 round 不存在，梯度直接穿過去（當成 1）。</p>
+
+    <h4>場景 8｜共用權重與看情況算</h4>
+    <p>小視又學了兩招。<strong>權重聚類（Weight Clustering）</strong>：把相近的權重分成幾群，同群共用一個值，存一本<strong>碼本（codebook）</strong>和每個權重的群組編號；4 群只要 2 bit 編號。訓練時可以加上 \(\lambda\cdot L_{cluster}\)，讓權重自己往群中心靠。</p>
+    <p><strong>動態計算（Dynamic Computation）</strong>則是「看題目難度決定花多少力氣」：簡單的圖在中間層就有把握（熵很低或 top-1 機率很高），直接<strong>提早離開（Early Exiting）</strong>；<strong>SkipNet</strong> 用閘門決定要不要跳過某些層；<strong>Slimmable Network</strong> 可以動態調整寬度，電量少就用窄的。</p>
+
+    <h4>場景 9｜全部組合起來</h4>
+    <p>小視最後把方法疊起來：先剪枝把結構變小，再用老師蒸餾補回準確率，最後量化成 8-bit。模型順利塞進採收車的晶片。阿明看著它從認得蘋果、框出蘋果、描出蟲咬，到現在跑在一顆小晶片上，說：「期末考加油。」</p>
+
+    <h4>小視的筆記本｜本集學到的判斷法</h4>
+    <ul>
+      <li><strong>為什麼能壓</strong>：過度參數化，很多參數沒在做事。</li>
+      <li><strong>剪枝</strong>：weight（非結構化、準但難加速）vs neuron／filter（結構化、真的變快）；剪 → 微調 → 反覆；APoZ 高的先剪。</li>
+      <li><strong>為什麼不直接訓練小的</strong>：大的好訓練；彩券假說（原本的初始權重）vs Liu 2019（結構才重要）。</li>
+      <li><strong>KD</strong>：soft labels 帶類別關係；溫度 T 讓分佈變平；loss 乘 \(T^2\)；回應、特徵、關係三種。</li>
+      <li><strong>量化</strong>：32 → 8 bit 省 4 倍；對稱（0 對 0）vs 非對稱（加零點）；PTQ 快、QAT 準；STE 讓 round 能反向傳播。</li>
+      <li><strong>其他</strong>：聚類（碼本 ＋ 編號）；動態計算（early exit、SkipNet、slimmable）。方法可以組合使用。</li>
+    </ul>
+    <p class="story-note">故事是幫助記憶的改寫，細節與數字以下方筆記為準。<span class="tag add">補充</span></p>
+  </div>
+
+  <h2 id="qa">❓ 問答閱讀筆記</h2>
+  <div class="qa">
+    <p class="qa-lead">依講義順序，把本章用「問題 → 答案」整理一次，答案長度以能直接寫在考卷上為準，老師的關鍵字用粗體。點問題看答案，先自己想再打開。</p>
+
+    <h4>為什麼壓縮（2.1）</h4>
+    <details class="qa-item"><summary>Q1. 為什麼需要網路壓縮？為什麼大模型可以被壓縮？</summary><div>
+      <p>要把模型放到<strong>資源有限的裝置</strong>（手機、IoT、邊緣裝置）上：記憶體、運算力、電量有限，還要求<strong>低延遲</strong>，且在本地運算可<strong>保護隱私</strong>、不必上傳雲端。大模型可以被壓縮，是因為深度網路通常<strong>過度參數化（overparameterization）</strong>：參數遠多於實際需要，有大量冗餘；大模型比較容易訓練（優化），訓練完再把多餘的部分去掉。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong>：1 億個參數 × 4 bytes（32-bit）≈ 381.47 MB；改成 8-bit ≈ 95.37 MB。</p>
+      </div>
+    </div></details>
+
+    <h4>Network Pruning（2.2～2.5）</h4>
+    <details class="qa-item"><summary>Q2. Network Pruning 的流程？</summary><div>
+      <ol>
+        <li>從<strong>訓練好的大模型</strong>開始。</li>
+        <li><strong>評估重要性</strong>（權重：絕對值大小；神經元：APoZ 等）。</li>
+        <li><strong>移除</strong>不重要的權重或神經元。</li>
+        <li><strong>微調（fine-tune）</strong>恢復準確率。</li>
+        <li>重複 2～4，<strong>每次剪一點</strong>，直到模型夠小或準確率開始明顯下降。</li>
+      </ol>
+      <p>一次剪太多，準確率會掉到救不回來。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q3. Weight Pruning 和 Neuron Pruning 的差異？為什麼 weight pruning 很難加速？</summary><div>
+      <ul>
+        <li><strong>Weight pruning</strong>：剪個別權重（設成 0），網路形狀變得<strong>不規則（unstructured）</strong>；矩陣大小不變，只是多了很多 0，要靠稀疏格式（如 <strong>CSR</strong>）額外記錄位置，<strong>GPU 擅長規則的矩陣運算，難以加速</strong>（講義圖：稀疏度約 75% 時加速比仍小於 1）。</li>
+        <li><strong>Neuron／Filter pruning</strong>：剪掉整個神經元或濾波器，網路仍是<strong>規則（structured）</strong>的，矩陣直接變小，<strong>一般硬體就能加速</strong>、容易實作。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q4. 什麼是 APoZ？怎麼用來判斷神經元的重要性？</summary><div>
+      <p><strong>APoZ（Average Percentage of Zeros）</strong>：一個神經元（ReLU 後）在一批資料上<strong>輸出為 0 的平均比例</strong>。APoZ 越高，代表它大多時候沒有輸出、對結果貢獻小，<strong>優先剪掉</strong>。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong>：1000 筆資料中有 950 次輸出 0 → APoZ = 950 / 1000 = 95%。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q5. 為什麼不直接訓練小模型？什麼是彩券假說？</summary><div>
+      <ul>
+        <li>大模型比較<strong>容易訓練</strong>，小模型直接訓練常常達不到同樣的準確率。</li>
+        <li><strong>彩券假說（Lottery Ticket Hypothesis）</strong>：大網路包含很多子網路，就像買很多張彩券，<strong>總有一張中獎</strong>（能訓練得好的子網路）；剪枝就是把它找出來。實驗：剪完的結構<strong>用原本的初始權重</strong>重新訓練可以成功，<strong>重新隨機初始化</strong>則不行。</li>
+        <li><strong>Liu et al.（2019）</strong>的不同看法：剪完的結構直接隨機初始化、從頭訓練，也能和剪枝微調一樣好 → 重要的是剪出來的<strong>結構</strong>，不一定是繼承的權重。</li>
+      </ul>
+    </div></details>
+
+    <h4>Knowledge Distillation（2.6～2.7）</h4>
+    <details class="qa-item"><summary>Q6. Knowledge Distillation 的概念？為什麼學生學老師的輸出比學 one-hot 標籤好？</summary><div>
+      <p>先訓練大的 <strong>Teacher</strong>，再讓小的 <strong>Student</strong> 學 Teacher 的輸出機率。Teacher 的輸出是 <strong>soft labels</strong>（例：[0.8, 0.15, 0.05]），除了正確答案，還包含<strong>類別之間的相似關係</strong>（「這個 1 有點像 7」），資訊比 one-hot 多，學生學得更好、更快。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q7. 溫度 T 的作用？KD 的 loss 怎麼寫？</summary><div>
+      <p>softmax 前把 logits 除以 <strong>T</strong>：\(p_i=\exp(z_i/T)/\sum_j\exp(z_j/T)\)。<strong>T 越大，分佈越平滑</strong>，小機率類別的資訊被放大；T = 1 就是一般 softmax。Loss：<strong>\(\alpha\cdot\text{CE}(y,\ p_s)+(1-\alpha)\cdot T^2\cdot\text{KL}(p_t^{T}\,\|\,p_s^{T})\)</strong>；乘 \(T^2\) 是為了補償除以 T 後梯度變小。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong>（講義）：logits [5, 2, 0]，T = 1 → [0.946, 0.047, 0.006]；T = 5 → [0.52, 0.29, 0.19]。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q8. KD 有哪幾種？</summary><div>
+      <ul>
+        <li><strong>Response-based</strong>：學老師<strong>最後的輸出</strong>（soft labels），最常見。</li>
+        <li><strong>Feature-based</strong>：學老師<strong>中間層的特徵圖</strong>；兩者通道數不同時用 <strong>1×1 卷積（adapter）</strong>對齊，用 <strong>MSE</strong> 比較。</li>
+        <li><strong>Relation-based</strong>：學<strong>樣本之間的關係</strong>（例如兩兩樣本特徵的距離或相似度），N 個樣本要算 <strong>O(N²)</strong> 對。</li>
+      </ul>
+    </div></details>
+
+    <h4>Quantization（2.8～2.10）</h4>
+    <details class="qa-item"><summary>Q9. 什麼是量化？好處？</summary><div>
+      <p>把權重（與激活值）從 <strong>32-bit 浮點數</strong>改用較少 bit 表示，例如 <strong>8-bit 整數</strong>。好處：<strong>記憶體變 1/4</strong>、整數運算<strong>較快、較省電</strong>，適合邊緣裝置。代價：有<strong>量化誤差</strong>，bit 越少誤差越大。</p>
+    </div></details>
+
+    <details class="qa-item"><summary>Q10. 對稱量化與非對稱量化的差別？</summary><div>
+      <ul>
+        <li><strong>對稱（Symmetric）</strong>：\(S=\max(|x_{min}|,|x_{max}|)/(2^{b-1}-1)\)，\(q=\text{round}(x/S)\)；<strong>0 對到 0</strong>、不需要零點，計算簡單；資料偏向一邊時（例如 ReLU 後全為正）會<strong>浪費一半範圍</strong>。</li>
+        <li><strong>非對稱（Asymmetric）</strong>：\(S=(x_{max}-x_{min})/(2^b-1)\)，<strong>零點 \(Z=\text{round}(q_{min}-x_{min}/S)\)</strong>，\(q=\text{round}(x/S)+Z\)；<strong>充分利用整個範圍</strong>，但多一個 Z 要算。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q11. PTQ 與 QAT 的差別？什麼是 STE？</summary><div>
+      <ul>
+        <li><strong>PTQ（Post-Training Quantization）</strong>：訓練完才量化；用一小批<strong>校正資料（calibration set）</strong>統計範圍決定 S、Z；<strong>快、不用重新訓練</strong>，但低 bit 時準確率下降較多。</li>
+        <li><strong>QAT（Quantization-Aware Training）</strong>：訓練時插入<strong>假量化（fake quantization）</strong>，前向時量化再還原（例：3.14159、S = 0.1 → 31 → 3.1），讓模型適應量化誤差；<strong>準確率較好</strong>，但要重新訓練。</li>
+        <li><strong>STE（Straight-Through Estimator）</strong>：round 的梯度幾乎處處為 0，無法訓練；STE 在<strong>反向傳播時把 round 當成恆等函數</strong>，梯度直接穿過（視為 1）。</li>
+      </ul>
+    </div></details>
+
+    <h4>其他方法（2.11～2.13）</h4>
+    <details class="qa-item"><summary>Q12. 什麼是 Weight Clustering？</summary><div>
+      <p>把權重分成 K 群，<strong>同一群共用一個值</strong>（群中心）；只要存<strong>碼本（codebook）</strong>（K 個值）和每個權重的<strong>群組編號</strong>（\(\log_2K\) bit）。訓練時可加入 <strong>\(\lambda\cdot L_{cluster}\)</strong>，讓權重往群中心靠，聚類後誤差較小。</p>
+      <div class="qa-plain">
+        <p><strong>🔢 例子</strong> <span class="tag add">補充</span>：16 個權重、4 群 → 碼本 4 × 32 bit ＋ 編號 16 × 2 bit = 160 bit，原本 16 × 32 = 512 bit。</p>
+      </div>
+    </div></details>
+
+    <details class="qa-item"><summary>Q13. 什麼是 Dynamic Computation？有哪些做法？</summary><div>
+      <p>依<strong>輸入的難易度或裝置資源</strong>動態調整計算量，不是每張圖都跑完整模型：</p>
+      <ul>
+        <li><strong>Early Exiting</strong>：中間層加分類器，<strong>信心夠高</strong>（熵低或 top-1 機率高）就提早輸出。</li>
+        <li><strong>Layer Skipping（SkipNet）</strong>：用<strong>閘門（gating）</strong>決定每個輸入要跳過哪些層。</li>
+        <li><strong>Dynamic Width（Slimmable Network）</strong>：同一個網路可用不同寬度執行，依資源選擇。</li>
+      </ul>
+    </div></details>
+
+    <details class="qa-item"><summary>Q14. 各種壓縮方法的比較？可以一起用嗎？</summary><div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>方法</th><th>做什麼</th><th>需要重新訓練</th></tr></thead>
+        <tbody>
+          <tr><td>Pruning</td><td>移除不重要的權重／神經元</td><td>要微調</td></tr>
+          <tr><td>Knowledge Distillation</td><td>小模型學大模型的輸出</td><td>要訓練學生</td></tr>
+          <tr><td>Quantization</td><td>用較少 bit 表示</td><td>PTQ 不用；QAT 要</td></tr>
+          <tr><td>Weight Clustering</td><td>權重共用群中心</td><td>通常要微調</td></tr>
+          <tr><td>Dynamic Computation</td><td>依輸入調整計算量</td><td>要（設計時就訓練）</td></tr>
+        </tbody>
+      </table></div>
+      <p>可以<strong>組合使用</strong>，例如先剪枝、再蒸餾補回準確率、最後量化。</p>
+    </div></details>
+  </div>
+
+  <h2 id="summary">1. 本章重點摘要</h2>
+  <p>為了把模型放到記憶體、運算力、電量有限的裝置上，並且低延遲、保護隱私，需要<strong>網路壓縮</strong>。深度網路通常<strong>過度參數化</strong>，所以有空間壓縮。</p>
+  <p><strong>Pruning</strong> 從訓練好的大模型評估重要性、剪除、微調、反覆進行。<strong>Weight pruning</strong> 非結構化，難在 GPU 上加速；<strong>neuron／filter pruning</strong> 結構化，容易加速，可用 <strong>APoZ</strong> 找出常輸出 0 的神經元。為什麼不直接訓練小模型：大模型好訓練，<strong>彩券假說</strong>認為剪枝是找出中獎的子網路（要用原本的初始權重），Liu 2019 則發現結構本身才重要。</p>
+  <p><strong>Knowledge Distillation</strong> 讓學生學老師的 <strong>soft labels</strong>，用<strong>溫度 T</strong> 讓分佈變平，loss = α·CE ＋ (1−α)·T²·KL；可學輸出、特徵、樣本關係。<strong>Quantization</strong> 把 32-bit 改成 8-bit（省 4 倍），分<strong>對稱</strong>（0 對 0）與<strong>非對稱</strong>（加零點 Z）；<strong>PTQ</strong> 用校正資料直接量化，<strong>QAT</strong> 訓練時用假量化並以 <strong>STE</strong> 傳梯度。另有 <strong>Weight Clustering</strong>（碼本 ＋ 編號）與 <strong>Dynamic Computation</strong>（early exit、SkipNet、slimmable）。各方法可以組合。</p>
+
+  <h2 id="outline">2. 章節大綱</h2>
+
+  <h3>2.1 為什麼需要網路壓縮</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓模型能在<strong>資源有限的裝置</strong>上執行：記憶體小、運算力弱、電量有限、需要<strong>低延遲</strong>，並在本地處理以<strong>保護隱私</strong>。</p>
+    <p><strong>✅ 效果</strong>：深度網路<strong>過度參數化</strong>，有大量冗餘，可以在幾乎不掉準確率的情況下變小、變快。</p>
+  </div>
+  <ul>
+    <li>部署到手機、IoT、邊緣裝置時的限制：記憶體（模型大小）、運算量、耗電、延遲</li>
+    <li>在裝置上運算的好處：不必傳到雲端（延遲低、可離線）、資料不離開裝置（隱私）</li>
+    <li><strong>Overparameterization</strong>：深度網路的參數通常遠多於任務需要；大模型較容易優化，但訓練完有很多冗餘
+      <ul><li>講義也提到 <strong>double descent</strong> 現象：模型大到一定程度後，測試誤差先升後又下降，所以實務上傾向先訓練大模型 <span class="tag chk">待確認</span>講義此頁主要是圖，細節以上課為準</li></ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：模型大小</h4>
+  $$\text{模型大小（bytes）}=\text{參數量}\times\frac{\text{每個參數的 bit 數}}{8}$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：估計模型放不放得進裝置的記憶體。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>2.8 量化：bit 數從 32 降到 8，大小直接變 1/4。</li>
+      <li>2.11 聚類：每個權重只存 \(\log_2K\) bit 的編號。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：1 億（\(10^8\)）個參數</p>
+    <ol>
+      <li><strong>32-bit</strong>：\(10^8\times4=4\times10^8\) bytes。</li>
+      <li><strong>換成 MB</strong>（1 MB = \(2^{20}\) bytes）：\(4\times10^8\div1{,}048{,}576\approx381.47\) MB。</li>
+      <li><strong>8-bit</strong>：\(10^8\times1\div1{,}048{,}576\approx95.37\) MB。
+        <span class="why">bit 數變 1/4，大小就變 1/4。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.2 Network Pruning：流程</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：移除大模型中<strong>不重要</strong>的權重或神經元，讓模型變小。</p>
+    <p><strong>✅ 效果</strong>：<strong>評估重要性 → 剪除 → 微調</strong>，反覆進行，每次剪一點；準確率能維持，模型變小。</p>
+  </div>
+  <ul>
+    <li>從<strong>預訓練好的大網路</strong>開始</li>
+    <li>評估每個權重或神經元的<strong>重要性</strong>
+      <ul>
+        <li>權重：絕對值大小（\(|w|\) 越小越不重要），或 L1、L2 norm</li>
+        <li>神經元：輸出為 0 的比例（APoZ，見 2.4）等</li>
+      </ul>
+    </li>
+    <li>移除不重要的部分 → 準確率會下降一點</li>
+    <li><strong>微調（fine-tune）</strong>，恢復準確率</li>
+    <li>反覆進行；<strong>一次剪太多會損害太大，無法恢復</strong>，所以每次剪一點</li>
+  </ul>
+
+  <h3>2.3 Weight Pruning（非結構化）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：剪掉個別不重要的權重（設為 0）。</p>
+    <p><strong>✅ 效果</strong>：剪得很細、準確率好維持；但網路形狀<strong>不規則</strong>，<strong>難以在 GPU 上加速</strong>，需要稀疏格式（CSR 等）。</p>
+  </div>
+  <ul>
+    <li>剪掉權重後，網路變得<strong>不規則（irregular）</strong>，很難實作，也很難加速</li>
+    <li>實務上通常把被剪掉的權重<strong>設成 0</strong>，矩陣大小不變，所以模型其實沒變小</li>
+    <li>要真的省空間，需用稀疏矩陣格式，例如 <strong>CSR（Compressed Sparse Row）</strong>／CSC，額外記錄非零值的位置</li>
+    <li>GPU 擅長規則的密集矩陣運算；講義的圖：剪掉大部分權重後（稀疏度約 75%），<strong>加速比（speedup）仍小於 1</strong>，反而更慢</li>
+  </ul>
+
+  <h4 class="formula-head">公式：CSR 要存幾個數 <span class="tag add">補充</span></h4>
+  $$\text{Dense}=m\times n,\qquad \text{CSR}=\underbrace{\text{nnz}}_{\text{values}}+\underbrace{\text{nnz}}_{\text{col index}}+\underbrace{(m+1)}_{\text{row pointer}}$$
+  <ul>
+    <li>nnz：非零元素個數；row pointer 記錄每一列的非零值從第幾個開始</li>
+    <li>只有 nnz 夠小，CSR 才比 dense 省</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：說明為什麼 weight pruning 要剪很多才真的省空間。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>和 2.4 neuron pruning 對照：直接拿掉整列／整欄，不需要索引。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：4×4 的權重矩陣 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>Dense</strong>：16 個數。</li>
+      <li><strong>剪掉 50%</strong>（nnz = 8）：CSR = 8 + 8 + 5 = 21 個數，<strong>比 dense 還多</strong>。</li>
+      <li><strong>剪掉 75%</strong>（nnz = 4）：CSR = 4 + 4 + 5 = 13 個數，才開始比 16 小。
+        <span class="why">每個非零值要多記一個欄位索引，所以至少要剪掉超過一半才可能省；而且讀索引、跳著存取記憶體，GPU 算起來還更慢。</span></li>
+      <li><strong>Neuron pruning 對照</strong>：剪掉 2 個輸出神經元 → 矩陣直接變 4×2 = 8 個數，不用索引。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-prune">
+    <p class="w-title">Weight Pruning vs Neuron Pruning</p>
+    <p class="w-desc"><span class="tag add">補充</span>4×4 權重矩陣（列 = 輸出神經元）。拉動剪枝比例，依 |w| 由小到大剪；或切換成剪整列（神經元）。預設剪 50%：CSR 要 <strong>21</strong> 個數，比 dense 的 16 還多。</p>
+    <div class="controls">
+      <div class="seg"><button class="btn" type="button" data-pm="w" aria-pressed="true">Weight（逐個）</button><button class="btn" type="button" data-pm="n" aria-pressed="false">Neuron（整列）</button></div>
+      <label>剪枝比例 <input type="range" id="pr-r" min="0" max="75" step="25" value="50"> <span class="val" data-for="pr-r"></span></label>
+    </div>
+    <div class="mat-row" id="pr-mats"></div>
+    <div class="readout" id="pr-out"></div>
+  </div>
+
+  <h3>2.4 Neuron Pruning 與 APoZ（結構化）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：剪掉<strong>整個神經元或濾波器</strong>，讓網路保持規則。</p>
+    <p><strong>✅ 效果</strong>：矩陣直接變小，<strong>容易實作、一般硬體就能加速</strong>；用 <strong>APoZ</strong> 找出常常輸出 0、貢獻小的神經元。</p>
+  </div>
+  <ul>
+    <li>剪掉神經元後，網路仍然是規則的，<strong>容易實作、容易加速</strong></li>
+    <li>CNN 中對應剪掉整個 <strong>filter</strong>（輸出通道），下一層對應的輸入通道也一起拿掉</li>
+    <li><strong>APoZ（Average Percentage of Zeros）</strong>：神經元在一批資料上輸出為 0 的平均比例；越高越不重要
+      <ul><li>講義例：1000 筆資料中 950 次輸出 0 → APoZ = 95%</li></ul>
+    </li>
+    <li>剪完之後，保留下來的權重<strong>繼承</strong>原本的值，再微調</li>
+  </ul>
+
+  <h4 class="formula-head">公式：APoZ</h4>
+  $$\text{APoZ}_c=\frac{1}{N\cdot M}\sum_{k=1}^{N}\sum_{j=1}^{M}\mathbb 1\big[f(o_{c,j}^{(k)})=0\big]$$
+  <ul>
+    <li>\(c\)：第 c 個神經元（或通道）；\(N\)：樣本數；\(M\)：輸出的空間位置數（全連接層 M = 1）；\(f\)：ReLU</li>
+    <li>\(\mathbb 1[\cdot]\)：條件成立為 1，否則為 0</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用一個比例量化「這個神經元多常沒在做事」。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>依 APoZ 由高到低剪，再微調；也可以用 filter 權重的 L1 norm 當另一種重要性分數。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：4 個神經元、8 筆資料（ReLU 後） <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>神經元 A</strong>：8 次中 1 次為 0 → APoZ = 1/8 = 12.5%。</li>
+      <li><strong>神經元 B</strong>：7 次為 0 → 87.5%。</li>
+      <li><strong>神經元 C</strong>：3 次 → 37.5%；<strong>神經元 D</strong>：8 次 → 100%。</li>
+      <li><strong>門檻 80%</strong>：剪掉 B、D，保留 A、C。
+        <span class="why">D 永遠輸出 0，等於不存在；B 幾乎都是 0，拿掉影響很小。講義的 950/1000 = 95% 也是同一種算法。</span></li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-apoz">
+    <p class="w-title">APoZ：誰常常輸出 0？</p>
+    <p class="w-desc"><span class="tag add">補充</span>4 個神經元在 8 筆資料上的輸出（ReLU 後）。點格子可以切換 0／非 0；拉動門檻，APoZ 超過門檻的神經元會被剪掉。預設門檻 80% → 剪掉 <strong>B、D</strong>。</p>
+    <div class="controls">
+      <label>剪枝門檻 <input type="range" id="ap-t" min="10" max="100" step="5" value="80"> <span class="val" data-for="ap-t"></span></label>
+    </div>
+    <div class="mat-row" id="ap-mats"></div>
+    <div class="readout" id="ap-out"></div>
+  </div>
+
+  <h3>2.5 為什麼要剪枝，而不直接訓練小模型</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：解釋「先大後剪」為什麼比「直接訓練小的」好。</p>
+    <p><strong>✅ 效果</strong>：大模型<strong>較容易訓練</strong>；<strong>彩券假說</strong>：剪枝找出中獎的子網路（需原本的初始權重）；<strong>Liu 2019</strong>：結構本身才重要，隨機初始化從頭訓練也行。</p>
+  </div>
+  <ul>
+    <li>一般認為：<strong>小網路比較難訓練</strong>，大網路比較容易優化；所以先訓練大的再剪</li>
+    <li><strong>Lottery Ticket Hypothesis（彩券假說）</strong>：
+      <ul>
+        <li>大網路是很多子網路的集合，每個子網路像一張彩券；訓練大網路就像同時買很多張，<strong>只要有一張中獎（訓練成功）</strong>，大網路就成功</li>
+        <li>實驗：訓練大網路 → 剪枝得到子結構 → 子結構用<strong>原本的隨機初始權重</strong>重新訓練 → 成功；子結構用<strong>新的隨機初始化</strong> → 失敗</li>
+      </ul>
+    </li>
+    <li><strong>Rethinking the Value of Network Pruning（Liu et al., 2019）</strong>：
+      <ul>
+        <li>剪完的結構<strong>隨機初始化、從頭訓練</strong>（訓練夠久），準確率可以和「繼承權重 ＋ 微調」一樣甚至更好</li>
+        <li>和彩券假說的結論不同：重要的可能是剪出來的<strong>結構</strong>，不是繼承的權重</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h3>2.6 Knowledge Distillation：Teacher、Student 與溫度</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓<strong>小的學生模型</strong>學到大老師模型的知識。</p>
+    <p><strong>✅ 效果</strong>：學老師的 <strong>soft labels</strong>，得到類別之間的關係；<strong>溫度 T</strong> 讓分佈變平，資訊更多。</p>
+  </div>
+  <ul>
+    <li><strong>Teacher Net</strong>：大的、準確的模型（也可以是多個模型的 ensemble）</li>
+    <li><strong>Student Net</strong>：小模型，學習目標是 Teacher 的輸出，而不只是真實標籤</li>
+    <li><strong>為什麼有效</strong>：Teacher 的輸出（例 [0.8, 0.15, 0.05]）告訴學生「這張圖除了是第 1 類，還有點像第 2 類」，提供比 one-hot 更豐富的資訊（類別相似度）</li>
+    <li><strong>Temperature</strong>：老師太有自信時，輸出接近 one-hot；softmax 前把 logits 除以 T，<strong>T &gt; 1 讓分佈變平滑</strong>
+      <ul><li>講義例：logits [5, 2, 0]，T = 1 → [0.946, 0.047, 0.006]；T = 5 → [0.52, 0.29, 0.19]</li></ul>
+    </li>
+    <li>訓練時老師和學生都用同一個 T；推論時學生用 T = 1</li>
+  </ul>
+
+  <h4 class="formula-head">公式：溫度 softmax 與 KD loss</h4>
+  $$p_i^{T}=\frac{\exp(z_i/T)}{\sum_j\exp(z_j/T)},\qquad \mathcal L=\alpha\cdot\text{CE}\big(y,\ p_s^{T=1}\big)+(1-\alpha)\cdot T^2\cdot\text{KL}\big(p_t^{T}\,\|\,p_s^{T}\big)$$
+  <ul>
+    <li>\(z\)：logits；\(p_t,p_s\)：老師、學生的機率；\(\alpha\)：兩項的權重</li>
+    <li>第一項：學真實答案；第二項：學老師的分佈</li>
+    <li>\(T^2\)：除以 T 之後，soft target 項的梯度大約縮小 \(1/T^2\)，乘回來讓兩項的比重不受 T 影響</li>
+    <li>\(\text{KL}(p\|q)=\sum_i p_i\ln(p_i/q_i)\) <span class="tag add">補充</span></li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把「學老師」寫成可以訓練的 loss，並用 T 控制軟標籤的平滑度。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>剪枝或量化後準確率下降，常用原本的大模型當老師蒸餾補回來（2.13 組合使用）。</li>
+      <li>和 C3 的 label smoothing 同樣是「不要用硬的 one-hot」，但 KD 的軟標籤來自老師，含有類別關係。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的 logits [5, 2, 0]</p>
+    <ol>
+      <li><strong>T = 1</strong>：\(e^5=148.41,\ e^2=7.39,\ e^0=1\)，總和 156.80 → [0.946, 0.047, 0.006]。</li>
+      <li><strong>T = 5</strong>：logits 變 [1, 0.4, 0] → \(e^1=2.718,\ e^{0.4}=1.492,\ e^0=1\)，總和 5.210 → [0.522, 0.286, 0.192] ≈ [0.52, 0.29, 0.19]。
+        <span class="why">除以 T 讓 logits 之間的差距變小，指數放大的效果減弱，分佈就變平；第 2、3 類的相對關係（2 比 0 像）變得看得見。</span></li>
+      <li><strong>KL</strong> <span class="tag add">補充</span>：若學生在 T = 5 時輸出 [0.40, 0.35, 0.25]：\(0.522\ln\frac{0.522}{0.40}+0.286\ln\frac{0.286}{0.35}+0.192\ln\frac{0.192}{0.25}\approx0.030\)。</li>
+      <li><strong>乘 \(T^2=25\)</strong>：\(0.030\times25\approx0.75\)，再乘 \((1-\alpha)\) 加上 CE 項。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-kd">
+    <p class="w-title">溫度 T：讓老師的分佈變平</p>
+    <p class="w-desc">講義 logits [5, 2, 0]。拉動 T 看 softmax 的變化；預設 T = 5 應得 <strong>[0.52, 0.29, 0.19]</strong>，T = 1 得 [0.946, 0.047, 0.006]。</p>
+    <div class="controls">
+      <label>溫度 T <input type="range" id="kd-t" min="0.5" max="20" step="0.5" value="5"> <span class="val" data-for="kd-t"></span></label>
+      <button class="btn" type="button" data-kd="1">T = 1</button>
+      <button class="btn" type="button" data-kd="5">T = 5</button>
+    </div>
+    <div class="bars" id="kd-bars"></div>
+    <div class="readout" id="kd-out"></div>
+  </div>
+
+  <h3>2.7 Knowledge Distillation 的種類</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：除了最後的輸出，老師的中間特徵與樣本間關係也能教給學生。</p>
+    <p><strong>✅ 效果</strong>：<strong>Response</strong>（輸出）、<strong>Feature</strong>（中間層，用 1×1 adapter 與 MSE）、<strong>Relation</strong>（樣本間關係，O(N²)）。</p>
+  </div>
+  <ul>
+    <li><strong>Response-based KD</strong>：學老師最後一層的輸出（soft labels），就是 2.6 的做法</li>
+    <li><strong>Feature-based KD</strong>：學老師中間層的特徵圖（hint）
+      <ul>
+        <li>學生和老師的通道數通常不同 → 學生後面接一個 <strong>1×1 卷積（adapter／regressor）</strong>把通道對齊</li>
+        <li>用 <strong>MSE</strong> 比較兩者的特徵圖</li>
+      </ul>
+    </li>
+    <li><strong>Relation-based KD</strong>：學樣本之間的關係，例如一個 batch 中兩兩樣本特徵的距離或相似度；N 個樣本有 <strong>O(N²)</strong> 對，計算量較大</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Feature-based KD <span class="tag add">補充</span></h4>
+  $$\mathcal L_{feat}=\big\|F_t-r(F_s)\big\|^2,\qquad r=\text{1×1 conv}:\ C_s\to C_t$$
+  <ul>
+    <li>例：老師特徵 14×14×512，學生 14×14×128 → adapter 的參數 \(128\times512+512=66{,}048\)</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：讓通道數不同的學生也能對齊老師的中間特徵。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>1×1 卷積改變通道數的用法同 C4 Inception、C7 FCN 的 skip connection。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：Relation-based 要比較幾對 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>batch 32 張</strong>：兩兩一對，\(32\times31\div2=496\) 對。</li>
+      <li><strong>batch 64 張</strong>：\(64\times63\div2=2{,}016\) 對，約 4 倍。
+        <span class="why">樣本數加倍，配對數約變 4 倍，所以是 O(N²)。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.8 Quantization：概念</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：用<strong>較少的 bit</strong> 表示權重（與激活值），減少記憶體並加速。</p>
+    <p><strong>✅ 效果</strong>：32 → 8 bit，<strong>記憶體變 1/4</strong>、整數運算快又省電；代價是<strong>量化誤差</strong>。</p>
+  </div>
+  <ul>
+    <li>把 32-bit 浮點數（FP32）轉成 8-bit 整數（INT8）等較低精度</li>
+    <li>例：1 億個參數，FP32 約 381.47 MB → INT8 約 95.37 MB</li>
+    <li>整數運算在大多數硬體上比浮點運算快、耗電少，適合手機與邊緣裝置</li>
+    <li>流程：<strong>量化</strong>（實數 → 整數）\(q=\text{round}(x/S)+Z\)；<strong>反量化</strong>（整數 → 近似實數）\(\hat x=S\,(q-Z)\)</li>
+  </ul>
+
+  <h3>2.9 對稱量化與非對稱量化</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：決定實數範圍怎麼對應到整數範圍（縮放因子 S、零點 Z）。</p>
+    <p><strong>✅ 效果</strong>：<strong>對稱</strong>：0 對 0、計算簡單，資料偏一邊時浪費範圍；<strong>非對稱</strong>：用零點充分利用整個範圍。</p>
+  </div>
+  <ul>
+    <li><strong>Symmetric</strong>：以 0 為中心，整數範圍 \([-(2^{b-1}-1),\ 2^{b-1}-1]\)（8-bit 是 −127～127）</li>
+    <li><strong>Asymmetric</strong>：整數範圍 \([0,\ 2^b-1]\)（8-bit 是 0～255），用零點 Z 讓實數的 \(x_{min}\) 對到 0</li>
+    <li>ReLU 之後的激活值全是正數，對稱量化會浪費負數那一半 → 常用非對稱</li>
+    <li><span class="tag chk">待確認</span>講義中 S、Z 的公式擷取後符號部分亂碼，以下依標準寫法整理</li>
+  </ul>
+
+  <h4 class="formula-head">公式：S 與 Z</h4>
+  $$\text{對稱：}S=\frac{\max(|x_{min}|,|x_{max}|)}{2^{b-1}-1},\quad q=\text{round}\!\left(\frac{x}{S}\right)$$
+  $$\text{非對稱：}S=\frac{x_{max}-x_{min}}{2^{b}-1},\quad Z=\text{round}\!\left(q_{min}-\frac{x_{min}}{S}\right),\quad q=\text{round}\!\left(\frac{x}{S}\right)+Z$$
+  <ul>
+    <li>\(b\)：bit 數；\(q_{min}\)：整數範圍的下限（非對稱時是 0）</li>
+    <li>反量化：\(\hat x=S\,(q-Z)\)（對稱時 Z = 0）；量化誤差 \(|x-\hat x|\le S/2\)</li>
+  </ul>
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：把一段實數範圍平均切成 \(2^b\) 格，每個實數對到最近的格子。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>PTQ 用校正資料估 \(x_{min},x_{max}\)；QAT 的假量化就是「量化 → 反量化」（2.10）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：權重 [−1.2, 0.3, 2.54, −0.8, 1.7]，8-bit <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>對稱 S</strong>：\(\max(1.2,\ 2.54)\div127=2.54\div127=0.02\)。</li>
+      <li><strong>對稱量化</strong>：−1.2 / 0.02 = −60；0.3 → 15；2.54 → 127；−0.8 → −40；1.7 → 85。
+        <span class="why">負數那一邊只用到 −60，−61～−127 這些整數都沒用到，浪費了解析度。</span></li>
+      <li><strong>非對稱 S</strong>：\((2.54-(-1.2))\div255=3.74\div255\approx0.01467\)。</li>
+      <li><strong>零點 Z</strong>：\(\text{round}(0-(-1.2)/0.01467)=\text{round}(81.8)=82\)。</li>
+      <li><strong>非對稱量化</strong>：−1.2 → round(−81.8) + 82 = 0；0.3 → 20 + 82 = 102；2.54 → 173 + 82 = 255；−0.8 → 27；1.7 → 198。</li>
+      <li><strong>反量化</strong> 0.3：\(0.01467\times(102-82)\approx0.293\)，誤差 0.007 ≤ S/2。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-quant">
+    <p class="w-title">量化計算器</p>
+    <p class="w-desc"><span class="tag add">補充</span>5 個權重 [−1.2, 0.3, 2.54, −0.8, 1.7]。切換對稱／非對稱、調整 bit 數。預設對稱 8-bit：<strong>S = 0.02</strong>；非對稱 8-bit：<strong>S ≈ 0.0147、Z = 82</strong>。</p>
+    <div class="controls">
+      <div class="seg"><button class="btn" type="button" data-qm="sym" aria-pressed="true">對稱</button><button class="btn" type="button" data-qm="asym" aria-pressed="false">非對稱</button></div>
+      <label>bit 數 b <input type="range" id="qt-b" min="2" max="8" step="1" value="8"> <span class="val" data-for="qt-b"></span></label>
+    </div>
+    <div class="table-wrap" id="qt-table"></div>
+    <div class="readout" id="qt-out"></div>
+  </div>
+
+  <h3>2.10 PTQ、QAT 與 STE</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：決定什麼時候量化，以及怎麼讓模型適應量化誤差。</p>
+    <p><strong>✅ 效果</strong>：<strong>PTQ</strong>：訓練後直接量化，快但低 bit 時掉較多；<strong>QAT</strong>：訓練中做<strong>假量化</strong>，準確率較好；<strong>STE</strong> 讓 round 能反向傳播。</p>
+  </div>
+  <ul>
+    <li><strong>Post-Training Quantization（PTQ）</strong>
+      <ul>
+        <li>模型訓練完後直接量化，不用重新訓練</li>
+        <li>用一小批代表性資料（<strong>calibration set</strong>）跑過模型，統計每層激活值的範圍，決定 S 與 Z</li>
+        <li>簡單快速；但 bit 數很低（如 4-bit）時準確率可能明顯下降</li>
+      </ul>
+    </li>
+    <li><strong>Quantization-Aware Training（QAT）</strong>
+      <ul>
+        <li>訓練時在前向傳播插入<strong>假量化（fake quantization）</strong>：量化後立刻反量化，數值仍是浮點，但已帶有量化誤差</li>
+        <li>講義例：3.14159，S = 0.1 → round(31.4159) = 31 → 31 × 0.1 = 3.1</li>
+        <li>模型在訓練中學會適應這些誤差，準確率較好，但要花時間重新訓練</li>
+      </ul>
+    </li>
+    <li><strong>Straight-Through Estimator（STE）</strong>
+      <ul>
+        <li>round 是階梯函數，<strong>梯度幾乎處處為 0</strong>（在跳階處不可微），無法反向傳播</li>
+        <li>STE：前向照常 round；<strong>反向時當作恆等函數，梯度直接通過（= 1）</strong></li>
+      </ul>
+    </li>
+  </ul>
+
+  <h4 class="formula-head">公式：假量化與 STE</h4>
+  $$\tilde x=S\cdot\text{round}\!\left(\frac{x}{S}\right),\qquad \text{STE：}\ \frac{\partial\tilde x}{\partial x}\approx1$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：讓量化誤差在訓練時就出現，同時梯度還能傳回去更新權重。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>STE 的想法也用在二值化網路、VQ-VAE 等含有不可微離散步驟的模型。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：講義的 3.14159、S = 0.1</p>
+    <ol>
+      <li><strong>除以 S</strong>：\(3.14159\div0.1=31.4159\)。</li>
+      <li><strong>round</strong>：31。</li>
+      <li><strong>乘回 S</strong>：\(31\times0.1=3.1\)，誤差 0.04159。
+        <span class="why">模型在訓練時看到的是 3.1，不是 3.14159，所以會學著讓結果在這種誤差下仍正確。</span></li>
+      <li><strong>反向</strong> <span class="tag add">補充</span>：若 \(\partial L/\partial\tilde x=0.5\)，STE 把它直接當成 \(\partial L/\partial x=0.5\)，權重照常更新；沒有 STE 的話，round 的梯度是 0，權重永遠不動。</li>
+    </ol>
+  </div>
+
+  <h3>2.11 Weight Clustering（權重共用）</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：讓很多權重<strong>共用少數幾個值</strong>，減少要存的資訊。</p>
+    <p><strong>✅ 效果</strong>：只存<strong>碼本（codebook）</strong>和每個權重的<strong>群組編號</strong>；訓練時加 \(\lambda\cdot L_{cluster}\) 讓權重靠向群中心。</p>
+  </div>
+  <ul>
+    <li>把權重用 K-means 等方法分成 K 群，每群用<strong>群中心</strong>代表</li>
+    <li>存一張碼本（K 個浮點數）＋ 每個權重的編號（\(\log_2K\) bit）</li>
+    <li>訓練時可以加上 <strong>cluster loss</strong>：\(\mathcal L=\mathcal L_{task}+\lambda\cdot L_{cluster}\)，鼓勵權重靠近群中心，聚類後掉的準確率較少</li>
+  </ul>
+
+  <h4 class="formula-head">公式：聚類後的儲存量 <span class="tag add">補充</span></h4>
+  $$\text{bits}=\underbrace{K\times32}_{\text{codebook}}+\underbrace{n\times\lceil\log_2K\rceil}_{\text{index}},\qquad L_{cluster}=\sum_i\big(w_i-c_{k(i)}\big)^2$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：算出聚類能省多少空間。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>常和剪枝、量化一起用（Deep Compression：剪枝 → 聚類共享 → Huffman 編碼）。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：4×4 = 16 個權重、K = 4 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>原本</strong>：\(16\times32=512\) bit。</li>
+      <li><strong>碼本</strong>：\(4\times32=128\) bit。</li>
+      <li><strong>編號</strong>：每個 \(\log_24=2\) bit → \(16\times2=32\) bit。</li>
+      <li><strong>合計</strong>：160 bit，約原本的 31%。
+        <span class="why">權重越多，碼本的固定成本越可以忽略，比例會接近 2/32 = 1/16。</span></li>
+    </ol>
+  </div>
+
+  <h3>2.12 Dynamic Computation</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：依<strong>輸入難易度或可用資源</strong>決定計算量，簡單的少算、難的多算。</p>
+    <p><strong>✅ 效果</strong>：<strong>Early Exiting</strong>（信心夠就提早輸出）、<strong>Layer Skipping（SkipNet）</strong>、<strong>Dynamic Width（Slimmable）</strong>；平均計算量下降。</p>
+  </div>
+  <ul>
+    <li><strong>Early Exiting</strong>：在中間層加上分類器（exit），若預測的<strong>熵（entropy）夠低</strong>或 <strong>top-1 機率夠高</strong>，就直接輸出，不跑後面的層</li>
+    <li><strong>Layer Skipping（SkipNet）</strong>：每個 block 前有一個<strong>閘門（gating network）</strong>，依輸入決定是否跳過這個 block</li>
+    <li><strong>Dynamic Width（Slimmable Network）</strong>：同一組權重可用不同寬度（例如 0.25×、0.5×、1×通道數）執行，依裝置資源或電量切換</li>
+  </ul>
+
+  <h4 class="formula-head">公式：Early exit 的判斷 <span class="tag add">補充</span></h4>
+  $$\text{exit if}\ \ \max_i p_i\ \ge\ \tau\quad\text{或}\quad H(p)=-\sum_i p_i\ln p_i\ \le\ \tau_H$$
+
+  <div class="callout use">
+    <p><strong>🎯 目的</strong>：用信心或熵決定能不能提早結束。</p>
+    <p><strong>🔁 後續用途</strong> <span class="tag add">補充</span></p>
+    <ul>
+      <li>門檻 τ 越高越保守（準確但省得少）；越低越省但可能答錯。</li>
+    </ul>
+  </div>
+
+  <div class="steps">
+    <p class="steps-title">逐步展開：3 個 exit，門檻 τ = 0.9 <span class="tag add">補充</span></p>
+    <ol>
+      <li><strong>簡單的圖</strong>：exit 1 的 top-1 = 0.95 ≥ 0.9 → 在 1/3 處結束。</li>
+      <li><strong>中等的圖</strong>：exit 1 = 0.60、exit 2 = 0.92 → 在 2/3 處結束。</li>
+      <li><strong>困難的圖</strong>：exit 1 = 0.50、exit 2 = 0.70 → 跑完整個網路。</li>
+      <li><strong>平均計算量</strong>：\((1/3+2/3+1)\div3=2/3\)，省了約 1/3。</li>
+    </ol>
+  </div>
+
+  <div class="widget" id="w-exit">
+    <p class="w-title">Early Exiting：門檻與計算量</p>
+    <p class="w-desc"><span class="tag add">補充</span>5 張圖在 3 個 exit 的 top-1 機率。拉動門檻 τ，看每張圖在哪裡結束、平均計算量是多少。預設 τ = 0.9 → 平均 <strong>0.6</strong> 的計算量。</p>
+    <div class="controls">
+      <label>門檻 τ <input type="range" id="ex-t" min="0.5" max="0.99" step="0.01" value="0.9"> <span class="val" data-for="ex-t"></span></label>
+    </div>
+    <div class="table-wrap" id="ex-table"></div>
+    <div class="readout" id="ex-out"></div>
+  </div>
+
+  <h3>2.13 方法比較與組合</h3>
+  <div class="callout aim">
+    <p><strong>🎯 目的</strong>：比較各方法的作用與代價，並組合使用。</p>
+    <p><strong>✅ 效果</strong>：各方法互補，例如<strong>剪枝 → 蒸餾 → 量化</strong>。</p>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <tr><th>方法</th><th>壓縮的對象</th><th>能否加速</th><th>需要重新訓練</th></tr>
+      <tr><td>Weight Pruning</td><td>個別權重</td><td>難（不規則）</td><td>微調</td></tr>
+      <tr><td>Neuron／Filter Pruning</td><td>整個神經元／濾波器</td><td>容易</td><td>微調</td></tr>
+      <tr><td>Knowledge Distillation</td><td>整個模型換成小模型</td><td>容易（學生本身就小）</td><td>訓練學生</td></tr>
+      <tr><td>Quantization</td><td>每個數字的 bit 數</td><td>容易（整數運算）</td><td>PTQ 不用；QAT 要</td></tr>
+      <tr><td>Weight Clustering</td><td>權重的種類數</td><td>主要省儲存</td><td>通常微調</td></tr>
+      <tr><td>Dynamic Computation</td><td>每個輸入的計算量</td><td>平均變快</td><td>要</td></tr>
+    </table>
+  </div>
+  <ul>
+    <li>常見組合：剪枝 ＋ 微調 → 用原模型當老師蒸餾 → 量化成 INT8；或剪枝 ＋ 聚類 ＋ 量化</li>
+  </ul>
+
+  <h2 id="glossary">3. 關鍵名詞表</h2>
+  <div class="table-wrap">
+    <table class="glossary">
+      <tr><th>名詞（中／英）</th><th>定義</th><th>一句話直覺解釋</th></tr>
+      <tr><td>網路壓縮（Network Compression）</td><td>讓模型變小、變快且盡量不掉準確率</td><td>把大腦塞進小晶片</td></tr>
+      <tr><td>過度參數化（Overparameterization）</td><td>參數遠多於任務所需</td><td>有很多多餘的零件</td></tr>
+      <tr><td>網路剪枝（Network Pruning）</td><td>移除不重要的權重或神經元</td><td>修剪樹枝</td></tr>
+      <tr><td>Weight Pruning（非結構化）</td><td>剪個別權重，形狀不規則</td><td>到處挖洞</td></tr>
+      <tr><td>Neuron／Filter Pruning（結構化）</td><td>剪整個神經元或濾波器</td><td>整排拆掉</td></tr>
+      <tr><td>CSR（Compressed Sparse Row）</td><td>只存非零值與位置的稀疏格式</td><td>只記有人的座位</td></tr>
+      <tr><td>APoZ（Average Percentage of Zeros）</td><td>神經元輸出為 0 的平均比例</td><td>多常在摸魚</td></tr>
+      <tr><td>彩券假說（Lottery Ticket Hypothesis）</td><td>大網路中存在能訓練成功的子網路（需原初始權重）</td><td>買很多張總有一張中</td></tr>
+      <tr><td>知識蒸餾（Knowledge Distillation, KD）</td><td>小模型學大模型的輸出</td><td>老師教學生</td></tr>
+      <tr><td>Teacher／Student</td><td>大的教師模型／小的學生模型</td><td>師徒</td></tr>
+      <tr><td>軟標籤（Soft Labels）</td><td>老師輸出的機率分佈</td><td>帶有「有點像」的答案</td></tr>
+      <tr><td>溫度（Temperature, T）</td><td>softmax 前除以 T，T 大分佈平</td><td>把答案講得委婉一點</td></tr>
+      <tr><td>Response／Feature／Relation-based KD</td><td>學輸出／中間特徵／樣本關係</td><td>學答案／學思路／學比較</td></tr>
+      <tr><td>量化（Quantization）</td><td>用較少 bit 表示數值</td><td>少保留幾位小數</td></tr>
+      <tr><td>縮放因子 S／零點 Z</td><td>實數與整數的換算比例／實數 0 對應的整數</td><td>刻度間距／起點</td></tr>
+      <tr><td>對稱／非對稱量化</td><td>0 對 0／用零點利用全範圍</td><td>置中／貼齊</td></tr>
+      <tr><td>PTQ（Post-Training Quantization）</td><td>訓練後直接量化，用校正資料定範圍</td><td>考完再換</td></tr>
+      <tr><td>校正資料（Calibration Set）</td><td>PTQ 用來統計範圍的少量資料</td><td>量尺寸用的樣品</td></tr>
+      <tr><td>QAT（Quantization-Aware Training）</td><td>訓練中插入假量化</td><td>先模擬考</td></tr>
+      <tr><td>假量化（Fake Quantization）</td><td>量化後立刻反量化</td><td>先把誤差加進去</td></tr>
+      <tr><td>STE（Straight-Through Estimator）</td><td>反向時把 round 當恆等函數</td><td>梯度直接穿過去</td></tr>
+      <tr><td>權重聚類（Weight Clustering）</td><td>權重分群、共用群中心</td><td>只准用幾種顏色</td></tr>
+      <tr><td>碼本（Codebook）</td><td>各群中心值的表</td><td>調色盤</td></tr>
+      <tr><td>Early Exiting</td><td>信心夠高就在中間層輸出</td><td>會了就交卷</td></tr>
+      <tr><td>SkipNet</td><td>用閘門決定跳過哪些層</td><td>看情況跳關</td></tr>
+      <tr><td>Slimmable Network</td><td>可動態調整寬度的網路</td><td>省電模式</td></tr>
+    </table>
+  </div>
+
+  <h2 id="compare">4. 方法比較</h2>
+  <h3>4.1 Weight vs Neuron Pruning</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>Weight Pruning</th><th>Neuron／Filter Pruning</th></tr>
+      <tr><th>剪的單位</th><td>個別權重</td><td>整個神經元／濾波器</td></tr>
+      <tr><th>剪完的形狀</th><td>不規則（unstructured）</td><td>規則（structured）</td></tr>
+      <tr><th>實作</th><td>設成 0，或用稀疏格式（CSR）</td><td>矩陣直接變小</td></tr>
+      <tr><th>加速</th><td>GPU 難加速</td><td>一般硬體就能加速</td></tr>
+      <tr><th>重要性指標</th><td>|w| 大小</td><td>APoZ、filter 的 L1 norm</td></tr>
+    </table>
+  </div>
+
+  <h3>4.2 對稱 vs 非對稱量化</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>對稱</th><th>非對稱</th></tr>
+      <tr><th>整數範圍（8-bit）</th><td>−127～127</td><td>0～255</td></tr>
+      <tr><th>S</th><td>max(|x_min|, |x_max|) / (2^{b−1} − 1)</td><td>(x_max − x_min) / (2^b − 1)</td></tr>
+      <tr><th>零點</th><td>不需要（0 對 0）</td><td>需要 Z</td></tr>
+      <tr><th>適合</th><td>以 0 為中心的權重</td><td>偏一邊的資料（ReLU 後的激活值）</td></tr>
+    </table>
+  </div>
+
+  <h3>4.3 PTQ vs QAT</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>PTQ</th><th>QAT</th></tr>
+      <tr><th>何時量化</th><td>訓練完</td><td>訓練中（假量化）</td></tr>
+      <tr><th>需要的資料</th><td>少量校正資料</td><td>完整訓練資料</td></tr>
+      <tr><th>成本</th><td>快</td><td>要重新訓練</td></tr>
+      <tr><th>準確率</th><td>低 bit 時下降較多</td><td>較好</td></tr>
+      <tr><th>特殊技巧</th><td>—</td><td>STE 讓 round 可反向傳播</td></tr>
+    </table>
+  </div>
+
+  <h3>4.4 三種 KD</h3>
+  <div class="table-wrap">
+    <table>
+      <tr><th></th><th>Response</th><th>Feature</th><th>Relation</th></tr>
+      <tr><th>學什麼</th><td>最後輸出（soft labels）</td><td>中間層特徵圖</td><td>樣本之間的關係</td></tr>
+      <tr><th>Loss</th><td>KL（含溫度）</td><td>MSE（加 1×1 adapter）</td><td>關係矩陣的差距</td></tr>
+      <tr><th>成本</th><td>低</td><td>中</td><td>O(N²)</td></tr>
+    </table>
+  </div>
+
+  <h2 id="figures">5. 圖表說明</h2>
+  <ul>
+    <li><strong>裝置部署圖</strong>：手機、手錶、IoT 等資源有限的裝置。</li>
+    <li><strong>Pruning 流程圖</strong>：大網路 → 評估重要性 → 剪除 → 微調 → 是否夠小？否則回到評估。</li>
+    <li><strong>準確率 vs 剪枝比例圖</strong>：剪一點準確率幾乎不變，剪太多才急遽下降；反覆剪＋微調的曲線比一次剪好。</li>
+    <li><strong>Weight pruning 示意圖</strong>：網路中個別連線消失，形狀不規則；<a href="#w-prune">2.3 的元件</a>示意 CSR 的成本。</li>
+    <li><strong>加速比圖</strong>：不同稀疏度下的 speedup，多數低於 1。</li>
+    <li><strong>Neuron pruning 示意圖</strong>：整個神經元與其連線拿掉，網路仍規則；<a href="#w-apoz">2.4 的元件</a>示意 APoZ。</li>
+    <li><strong>彩券假說圖</strong>：大網路剪出子網路；用原初始權重 → 成功，重新隨機初始化 → 失敗。</li>
+    <li><strong>KD 架構圖</strong>：同一張圖給 Teacher 與 Student，Student 的輸出向 Teacher 的 soft labels 靠攏；<a href="#w-kd">2.6 的元件</a>重現溫度的效果。</li>
+    <li><strong>Feature-based KD 圖</strong>：學生中間層經 1×1 adapter 後與老師中間層做 MSE。</li>
+    <li><strong>量化示意圖</strong>：實數軸被切成等距的格子，對到整數；<a href="#w-quant">2.9 的元件</a>可以調 bit 數。</li>
+    <li><strong>QAT 圖</strong>：前向路徑中插入 fake quant 節點，反向用 STE。</li>
+    <li><strong>Weight clustering 圖</strong>：權重矩陣依顏色分群，旁邊是碼本與編號矩陣。</li>
+    <li><strong>Early exit 圖</strong>：網路中間有多個分支分類器；<a href="#w-exit">2.12 的元件</a>示意門檻的影響。</li>
+  </ul>
+
+  <h2 id="traps">6. 常見觀念陷阱</h2>
+  <ul>
+    <li><strong>Weight pruning 不一定變快</strong>：形狀不規則，GPU 難加速；剪一半時 CSR 甚至更占空間。</li>
+    <li><strong>Neuron pruning 才是結構化</strong>，容易加速。</li>
+    <li><strong>剪枝後要微調</strong>，而且要反覆小量剪，不要一次剪很多。</li>
+    <li><strong>APoZ 越高越該剪</strong>（不是越低）。</li>
+    <li><strong>彩券假說要用「原本的」初始權重</strong>；重新隨機初始化會失敗。Liu 2019 的結論不同。</li>
+    <li><strong>溫度 T 越大分佈越平</strong>，不是越尖；推論時學生用 T = 1。</li>
+    <li><strong>KD loss 的 KL 項要乘 T²</strong>，補償梯度縮小。</li>
+    <li><strong>對稱量化的 8-bit 範圍是 −127～127</strong>，分母是 \(2^{b-1}-1\)；非對稱是 0～255，分母 \(2^b-1\)。</li>
+    <li><strong>非對稱才需要零點 Z</strong>。</li>
+    <li><strong>PTQ 不用重新訓練</strong>，只要校正資料；QAT 要。</li>
+    <li><strong>STE 是反向時的近似</strong>，前向仍然照常 round。</li>
+    <li><strong>32 → 8 bit 是省 4 倍</strong>，不是 24 倍。</li>
+  </ul>
+
+  <h2 id="quiz">7. 自我測驗</h2>
+  <div class="quiz" data-answer="B">
+    <p class="q">1.（選擇）為什麼 weight pruning 後，模型在 GPU 上常常沒有變快？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 剪完準確率下降</button><button data-opt="B">(B) 剪完網路形狀不規則，GPU 擅長規則的矩陣運算</button>
+      <button data-opt="C">(C) 權重變多了</button><button data-opt="D">(D) 需要重新訓練</button>
+    </div>
+    <div class="explain" hidden><strong>(B)</strong>。被剪的權重通常只是設成 0，矩陣大小不變；用稀疏格式又要額外處理索引。Neuron pruning 才能讓矩陣直接變小。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">2.（計算）一個神經元在 2000 筆資料中有 1700 次輸出 0，APoZ 是多少？是否應優先剪掉？</p>
+    <details class="answer"><summary>看解答</summary><div>APoZ = 1700 / 2000 = 85%。比例很高，代表它大多時候沒有輸出、貢獻小，應優先考慮剪掉。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">3.（簡答）什麼是 Lottery Ticket Hypothesis？</p>
+    <details class="answer"><summary>看解答</summary><div>大網路包含許多子網路，就像買很多張彩券，訓練大網路時只要其中一個子網路能訓練成功就好；剪枝是把這個「中獎」的子網路找出來。實驗顯示剪完的結構要用原本的初始權重重新訓練才會成功，重新隨機初始化則不行。這也解釋了為什麼大網路比小網路容易訓練。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">4.（計算）老師的 logits 是 [4, 2, 0]，分別求 T = 1 與 T = 2 的 softmax。</p>
+    <details class="answer"><summary>看解答</summary><div>T = 1：\(e^4=54.60,\ e^2=7.39,\ 1\)，總和 62.99 → [0.867, 0.117, 0.016]。T = 2：logits 變 [2, 1, 0] → \(7.389, 2.718, 1\)，總和 11.107 → [0.665, 0.245, 0.090]。T 變大，分佈變平。可在 <a href="#w-kd">2.6 的元件</a>對照概念。</div></details>
+  </div>
+  <div class="quiz" data-answer="C">
+    <p class="q">5.（選擇）Knowledge Distillation 的 loss 中，KL 項要乘上 T² 的原因是？</p>
+    <div class="opts">
+      <button data-opt="A">(A) 讓分佈更平滑</button><button data-opt="B">(B) 讓學生的輸出更有自信</button>
+      <button data-opt="C">(C) 補償除以 T 後梯度變小，維持兩項 loss 的比重</button><button data-opt="D">(D) 加速推論</button>
+    </div>
+    <div class="explain" hidden><strong>(C)</strong>。soft target 項的梯度大約縮小 1/T²，乘 T² 補回來。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">6.（計算）權重範圍 [−0.5, 1.5]，8-bit。分別求對稱量化的 S，以及非對稱量化的 S 與 Z；並用非對稱量化 x = 0.7。</p>
+    <details class="answer"><summary>看解答</summary><div>對稱：S = max(0.5, 1.5) / 127 = 1.5 / 127 ≈ 0.01181。非對稱：S = 2 / 255 ≈ 0.007843；Z = round(0 − (−0.5)/0.007843) = round(63.75) = 64；x = 0.7 → round(0.7 / 0.007843) + 64 = round(89.25) + 64 = 89 + 64 = 153。可在 <a href="#w-quant">2.9 的元件</a>對照方法。</div></details>
+  </div>
+  <div class="quiz" data-answer="A">
+    <p class="q">7.（選擇）QAT 使用 Straight-Through Estimator 的目的是？</p>
+    <div class="opts">
+      <button data-opt="A">(A) round 的梯度幾乎處處為 0，STE 在反向時把它當恆等函數，讓梯度能傳回去</button><button data-opt="B">(B) 減少量化誤差</button>
+      <button data-opt="C">(C) 決定縮放因子 S</button><button data-opt="D">(D) 取代校正資料</button>
+    </div>
+    <div class="explain" hidden><strong>(A)</strong>。前向照常 round，反向梯度直接通過。</div>
+  </div>
+  <div class="quiz">
+    <p class="q">8.（簡答）PTQ 與 QAT 的差異？</p>
+    <details class="answer"><summary>看解答</summary><div>PTQ 在訓練完成後直接量化，用少量校正資料統計範圍決定 S、Z，快速、不用重新訓練，但低 bit 時準確率下降較多。QAT 在訓練過程中插入假量化（量化後立即反量化），讓模型適應量化誤差，並用 STE 讓梯度通過 round，準確率較好但需要重新訓練。</div></details>
+  </div>
+  <div class="quiz">
+    <p class="q">9.（簡答）什麼是 Early Exiting？門檻設高或設低各有什麼影響？</p>
+    <details class="answer"><summary>看解答</summary><div>在網路中間層加分類器，若預測的信心夠高（top-1 機率高或熵低）就直接輸出，不跑完後面的層，簡單的輸入可以省下計算。門檻高：較少樣本提早離開，準確但省得少；門檻低：較多樣本提早離開，省計算但可能答錯。</div></details>
+  </div>
+
+  <footer>講義來源：<a href="https://drive.google.com/file/d/1gPFBWHOQbbff9nargBs31rMFIs_Jip2H/view" target="_blank" rel="noopener">c10_network_compression.pdf</a> · 上一章：<a href="c8.html">C8 生成模型</a> · 回到 <a href="../index.html">首頁</a></footer>
+</main>
+</div>
+</body>
+</html>
