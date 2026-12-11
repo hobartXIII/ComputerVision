@@ -32,7 +32,7 @@
 | C6 物件偵測（Part 2） | c6_object_detection_pt2.pdf | — | ✅（`c6-2.html`） |
 | C7 影像分割 | c7_segmentation.pdf | — | ✅ |
 | C8 生成模型：AE、VAE、GAN 與 Diffusion | c8_autoencoders_and_GAN_full.pdf | — | ✅ |
-| C9 網路壓縮 | c10_network_compression.pdf（檔名是 c10，課程上是第 9 份） | — | ✅ |
+| C9 網路壓縮 | c9_network_compression \| iLearning 3.pdf（內頁標題寫 c10） | — | ✅ |
 
 同一章分成多份講義時，後面的部分用 `c<n>-<part>.html`（例如 C4 Part 2 是 `c4-2.html`，頁首顯示「C4-2」）。
 
