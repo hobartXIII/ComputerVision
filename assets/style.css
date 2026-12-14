@@ -363,3 +363,21 @@ details.qa-item li { margin: .3em 0; }
 /* 問答閱讀筆記裡的白話說明＋數值例子（考題頁的內容整理也會用到） */
 .qa-plain { margin: 10px 0 4px; padding: 8px 12px; border-radius: 8px; border: 1px dashed var(--border); background: var(--surface); }
 .qa-plain p { margin: .3em 0; }
+
+/* 期末總整理（final-review.html） */
+.rv-ch { margin-top: 1.8em; }
+.rv-link { font-size: .85rem; font-weight: 500; margin-left: 6px; }
+.rv-topic { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: var(--radius); background: var(--surface); }
+.rv-topic h3 { margin: 0 0 6px; font-size: 1.02rem; }
+.rv-topic ul { margin: 0; padding-left: 1.3em; }
+.rv-topic li { margin: .3em 0; }
+.rv-exam { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: .9rem; color: var(--text-2); }
+.rv-exam p { margin: 0; }
+.rv-exam details { margin-top: 4px; }
+.rv-exam summary { cursor: pointer; color: var(--accent); }
+.rv-exam ol { margin: 6px 0 0; padding-left: 1.4em; }
+.rv-exam li { margin: .3em 0; }
+.rv-tag { display: inline-block; margin-right: 8px; padding: 0 8px; border-radius: 999px; font-size: .8rem; font-weight: 600; color: var(--accent); background: var(--accent-soft); }
+.rv-skip { font-size: .9rem; color: var(--text-2); }
+.rv-key.y { background: var(--mk-y, #fff3a3); padding: 0 3px; }
+.rv-key.r { color: var(--mk-r, #d32f2f); font-weight: 600; }

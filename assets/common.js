@@ -93,6 +93,9 @@
       }));
     }
     nav.append(el('a', {
+      href: prefix + 'chapters/final-review.html', text: '總整理', title: '期末總整理', class: current === 'review' ? 'active' : '',
+    }));
+    nav.append(el('a', {
       href: prefix + 'chapters/quiz.html', text: '題庫', title: '模擬題庫', class: current === 'quiz' ? 'active' : '',
     }));
     nav.append(el('a', {

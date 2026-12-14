@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>期末總整理</title>
+  <meta name="description" content="電腦視覺期末考 C6～C9 總整理：依期末題目的考題範圍，整理每個主題要背的重點與考法">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="../assets/style.css">
+  <link rel="stylesheet" href="../assets/highlighter.css">
+  <script defer src="../assets/common.js"></script>
+  <script defer src="final-data.js"></script>
+  <script defer src="final-review.js"></script>
+</head>
+<body data-chapter="review">
+<div class="layout" style="grid-template-columns:minmax(0,1fr)">
+<main>
+  <p class="eyebrow">期末考 2026-12-17 · 範圍 C6～C9</p>
+  <h1>📋 期末總整理</h1>
+  <p class="lead">依期末題目（選擇 131 題、問答 79 題）的考題範圍，回頭從各章網頁筆記挑出會考的內容，每個主題整理成幾條要背的重點，下面附「考法」：這個主題出了幾題、問答題怎麼問。考題沒出到的主題放在每章最後，時間不夠可以先略過。</p>
+  <div class="callout">
+    <p>各章頁面的「2. 章節大綱」也用螢光筆標出了同樣的範圍：<span class="rv-key y">黃底</span>是要會說明的觀念，<span class="rv-key r">紅字</span>是要背的數字與算法。考試題型：選擇 20 題 × 3 分、簡答 8 題 × 5 分。</p>
+  </div>
+
+  <div class="qz-bar" aria-label="章節">
+    <span class="lbl">跳到</span>
+    <span class="seg">
+      <a class="btn" href="#rv-c6">C6</a><a class="btn" href="#rv-c6-2">C6-2</a><a class="btn" href="#rv-c7">C7</a><a class="btn" href="#rv-c8">C8</a><a class="btn" href="#rv-c9">C9</a>
+    </span>
+  </div>
+  <div id="rv-stats"></div>
+
+  <!-- ============ C6 ============ -->
+  <h2 id="rv-c6" class="rv-ch">C6 物件偵測（Part 1） <a class="rv-link" href="c6.html">看筆記 ↗</a></h2>
+
+  <section class="rv-topic" data-at="c6:1">
+    <h3>物件偵測與影像分類的差異</h3>
+    <ul>
+      <li>分類：整張圖一個類別；偵測：每個物件輸出<strong>邊界框＋類別＋信心分數</strong>；分割：每個像素一個類別。</li>
+      <li>偵測要同時做<strong>定位（Localization）</strong>與<strong>分類</strong>，所以分類答對不代表會偵測。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:2">
+    <h3>Two-Stage 與 One-Stage</h3>
+    <ul>
+      <li>Two-Stage：先產生候選區域，再分類與修框（R-CNN、Fast、Faster R-CNN）。</li>
+      <li>One-Stage：一次 forward 直接預測框與類別，較快（YOLO、SSD、RetinaNet、EfficientDet）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:3">
+    <h3>IoU</h3>
+    <ul>
+      <li>IoU = 交集面積 ÷ 聯集面積，0～1；只看覆蓋率會被大框騙。</li>
+      <li>例：真實框 100×100、預測框 200×200 完全包住 → IoU = 10,000 ÷ 40,000 = <strong>0.25</strong>。</li>
+      <li>兩個用途：<strong>NMS</strong>（預測框 vs 預測框）、<strong>評估</strong>（預測框 vs 真實框，判 TP／FP）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:4">
+    <h3>NMS</h3>
+    <ul>
+      <li>目的：同一物體只留一個框（每類分開做），不需要真實框。</li>
+      <li>步驟：選信心最高的框保留 → 算其餘框與它的 IoU → 超過門檻（約 0.5）的刪掉 → 重複到清單清空。</li>
+      <li>例：A 0.9、B 0.8、C 0.7，IoU(A,B) 0.7、IoU(A,C) 0.2，門檻 0.5 → 留 <strong>A、C</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:5">
+    <h3>TP、FP、FN（沒有 TN）</h3>
+    <ul>
+      <li>TP：同類別、IoU ≥ 門檻、真實框還沒被配對；FP：IoU 不夠、重複框、類別錯；FN：沒被配到的真實框。</li>
+      <li>沒有 TN：「沒物件也沒被框」的區域無限多，無法計數。</li>
+      <li>講義例：兩隻狗 → <strong>TP 1、FP 2、FN 1</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:6">
+    <h3>Precision、Recall 與信心門檻</h3>
+    <ul>
+      <li>Precision = TP ÷ (TP + FP)（框得準）；Recall = TP ÷ (TP + FN)（找得齊）。只有 FP 增加 → Precision ↓、Recall 不變。</li>
+      <li>降低信心門檻 → <strong>Recall ↑、Precision ↓</strong>；逐步調整就畫出 PR 曲線。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:7">
+    <h3>AP、mAP</h3>
+    <ul>
+      <li>AP = 單一類別 <strong>PR 曲線下面積</strong>，會隨 IoU 門檻改變；mAP = 各類別 AP 的平均。</li>
+      <li>IoU 門檻提高 → 有些 TP 變成 FP，AP 可能下降（AP@0.5 通常比 AP@0.75 高）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:8">
+    <h3>COCO 與 AP@[.5:.95]</h3>
+    <ul>
+      <li>COCO 主要指標 AP@[.5:.95]：IoU 門檻 0.5～0.95、每 0.05 算一次 AP 再平均，比 AP@0.5 嚴格。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:9">
+    <h3>R-CNN 流程與 Selective Search</h3>
+    <ul>
+      <li>Selective Search 產生約 <strong>2000</strong> 個候選區域 → 每個縮放成 227×227 送 CNN → 每類 <strong>SVM</strong> 分類 → 回歸器修框。</li>
+      <li>Selective Search：切小區塊 → 依顏色、紋理、大小、形狀反覆合併最相似的相鄰區塊 → 過程中的區塊都當候選；不需訓練，每張約 2 秒。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:10">
+    <h3>R-CNN 用 SVM 的原因</h3>
+    <ul>
+      <li>微調 CNN 時 IoU ≥ 0.5 都算正樣本（含定位不準的框）；SVM 只用真實框當正樣本、IoU &lt; 0.3 當負樣本，對定位要求較嚴。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:11">
+    <h3>邊界框回歸</h3>
+    <ul>
+      <li>預測四個轉換參數：<strong>兩個中心平移、兩個寬高縮放</strong>。</li>
+      <li>不直接預測座標：CNN 只看得到框內內容，不知道框在全圖的位置，所以學「框該怎麼調」。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:12">
+    <h3>R-CNN 的缺點</h3>
+    <ul>
+      <li>慢（2000 個區域各跑一次 CNN）、三階段分開訓練、特徵要存硬碟、Selective Search 慢又不能訓練。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:13">
+    <h3>Fast R-CNN 與 ROI Pooling</h3>
+    <ul>
+      <li>三個改進：<strong>整張圖只過一次 CNN</strong>、ROI Pooling、拿掉 SVM 改 softmax 與回歸一起訓練。</li>
+      <li>ROI Pooling：大小不一的 ROI 切成 7×7 格取最大值，輸出固定大小才能接 FC。</li>
+      <li>候選區域仍用 Selective Search → 含它仍要 2.3 秒，成為新瓶頸。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6:14">
+    <h3>Faster R-CNN：RPN 與 Anchor</h3>
+    <ul>
+      <li>RPN 取代 Selective Search，和偵測網路<strong>共用特徵圖</strong>，約 10 毫秒；只判斷有沒有物件，不判斷類別。</li>
+      <li>Anchor：3 種尺寸 × 3 種長寬比 = 每個位置 9 個；60×40 特徵圖 → 60 × 40 × 9 = <strong>21,600</strong> 個。</li>
+      <li>每個位置：物件分支 2 × 9 = 18、位移分支 4 × 9 = 36。</li>
+    </ul>
+  </section>
+
+  <!-- ============ C6-2 ============ -->
+  <h2 id="rv-c6-2" class="rv-ch">C6-2 物件偵測（Part 2） <a class="rv-link" href="c6-2.html">看筆記 ↗</a></h2>
+
+  <section class="rv-topic" data-at="c6-2:1">
+    <h3>YOLO 的核心想法</h3>
+    <ul>
+      <li>One-Stage：一次 forward 同時預測位置與類別；切 S×S 網格（v1 為 7×7），<strong>物體中心落在哪個 cell，就由它負責</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:2">
+    <h3>YOLO v1 輸出 7×7×30</h3>
+    <ul>
+      <li>每個 cell：2 個框 × 5 個值（x, y, w, h, confidence）＋ 20 個類別機率 = <strong>30</strong>；共 98 個框。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:3">
+    <h3>YOLO 的 class score</h3>
+    <ul>
+      <li>class score = 框的 confidence × cell 的類別機率（<strong>相乘</strong>）；例 0.9 × 0.8 = 0.72。低於門檻刪掉，再做 NMS。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:5">
+    <h3>YOLO v1 的優點與限制</h3>
+    <ul>
+      <li>優點：快（45 FPS）、end-to-end、看整張圖背景誤判少。</li>
+      <li>限制：mAP 較低、定位不準、<strong>密集小物體容易漏</strong>（每個 cell 只有一組類別機率、最多兩個框）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:6">
+    <h3>SSD 的多尺度預測</h3>
+    <ul>
+      <li>從 6 個不同大小的特徵圖預測：淺層大特徵圖負責小物體、深層小特徵圖負責大物體。</li>
+      <li>小物體仍不理想：負責小物體的層太淺、<strong>語意資訊不足</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:7">
+    <h3>SSD 的 Default Box</h3>
+    <ul>
+      <li>default box 是<strong>事先設定的固定框</strong>，模型預測相對它的偏移量（dx, dy, dw, dh）與各類分數（背景也是一類）。</li>
+      <li>例：5×5 特徵圖、每格 3 個 → <strong>75</strong> 個；localization 5×5×12、confidence 5×5×63。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:8">
+    <h3>SSD 的訓練與 Hard Negative Mining</h3>
+    <ul>
+      <li>大多數 default box 是背景 → 正負樣本不平衡。</li>
+      <li>Hard negative mining：負樣本只留 loss 最高的，正負比例 <strong>1:3</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:9">
+    <h3>YOLOv3 的三項改進</h3>
+    <ul>
+      <li>多尺度預測（13、26、52，類似 FPN）、Darknet-53、<strong>每個 anchor 各自預測類別</strong>＋多個獨立 Sigmoid（multi-label）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:10">
+    <h3>YOLOv3 的 Anchor</h3>
+    <ul>
+      <li>用 <strong>k-means</strong> 對標註框寬高聚類出 9 種，每個尺度 3 個，不需人工設計。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:11">
+    <h3>EfficientDet 與 BiFPN</h3>
+    <ul>
+      <li>BiFPN：雙向連接＋<strong>加權融合</strong>（不同解析度貢獻不同，讓網路學權重）。</li>
+      <li>Prediction Net：Class 頭輸出每個 anchor 的類別、Box 頭輸出四個座標偏移量。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:12">
+    <h3>EfficientDet 在 GPU 上的速度</h3>
+    <ul>
+      <li>FLOPs 低不一定快：depthwise 卷積讓 GPU 忙著搬資料，BiFPN 很多小節點要依序執行。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:14">
+    <h3>ViT 的輸入</h3>
+    <ul>
+      <li>224×224 切 16×16 patch → 14 × 14 = <strong>196</strong> 個，每個攤平 768 維再線性投影；加 class token 共 <strong>197</strong> 個，再加位置嵌入。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:15">
+    <h3>ViT 與 CNN</h3>
+    <ul>
+      <li>ViT 第一層感受野就是整張圖；沒有局部性、平移不變性的假設 → <strong>需要大量資料</strong>（ImageNet-1k 不如 ResNet，JFT-300M 才超越）。</li>
+      <li>小資料集：先在大資料預訓練，再換頭微調。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:16">
+    <h3>DETR 的架構與 Object Queries</h3>
+    <ul>
+      <li>CNN 骨幹＋Transformer encoder-decoder；Object queries 是<strong>數量固定（約 100）、可學習的向量</strong>。</li>
+      <li>Self-attention：queries 互相協調誰負責誰；Cross-attention：到影像特徵上找物體。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:17">
+    <h3>DETR 與匈牙利演算法</h3>
+    <ul>
+      <li>集合預測、一對一配對 → <strong>不需要 NMS</strong>；匈牙利演算法只在訓練時用，在 decoder 輸出之後、算 loss 之前。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c6-2:18">
+    <h3>DETR 的優缺點</h3>
+    <ul>
+      <li>優點：端對端、不用 anchor、全域注意力（大物體好）。</li>
+      <li>缺點：<strong>收斂慢</strong>（約 500 epoch；正樣本少訊號稀疏、attention 一開始分散）、小物體弱、計算量高。</li>
+    </ul>
+  </section>
+  <p class="rv-skip">考題沒出到：YOLO 的正負樣本與 Loss、Self-attention 與 RNN／LSTM。</p>
+
+  <!-- ============ C7 ============ -->
+  <h2 id="rv-c7" class="rv-ch">C7 影像分割 <a class="rv-link" href="c7.html">看筆記 ↗</a></h2>
+
+  <section class="rv-topic" data-at="c7:2">
+    <h3>語意分割與 Encoder-Decoder</h3>
+    <ul>
+      <li>輸入 H×W×3 → 輸出 H×W×C 的分數，每個像素取 argmax。</li>
+      <li>全程原解析度太貴 → Encoder 降採樣抓語意、Decoder 升採樣還原。四次減半要放大 <strong>16 倍</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:3">
+    <h3>語意分割與實例分割</h3>
+    <ul>
+      <li>語意：同類不分個體（FCN、U-Net、SegNet）；實例：每個物體各一張 mask（Mask R-CNN）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:4">
+    <h3>FCN 與 one-hot 標籤</h3>
+    <ul>
+      <li><strong>全連接層換成卷積層</strong> → 保留空間資訊、可輸入任意大小，輸出 heatmap 再升採樣。</li>
+      <li>標籤用 one-hot（「背景、貓、狗」中貓 = [0, 1, 0]），逐像素 softmax＋cross-entropy；正確類別機率越高 loss 越低。</li>
+      <li>2×3 圖、3 類 → 18 格中 6 個 1、12 個 0。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:5">
+    <h3>Transposed Convolution 與棋盤紋</h3>
+    <ul>
+      <li>一對多、輸出變大、kernel 可學；不是卷積的反運算。</li>
+      <li>棋盤紋：<strong>kernel 不能被 stride 整除</strong>，重疊次數不均（k = 3、s = 2）。解法：先 nearest／bilinear 放大再卷積，或 k = 4、s = 2。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:6">
+    <h3>FCN-16s、FCN-8s</h3>
+    <ul>
+      <li>把淺層 pool4（1/16）、pool3（1/8）接過來<strong>相加</strong>，找回細節；FCN-8s 最精細。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:7">
+    <h3>U-Net</h3>
+    <ul>
+      <li>原本用於<strong>生物醫學影像分割</strong>；每一層都有 skip，用<strong>串接</strong>（FCN 只有 2 條、用相加）。</li>
+      <li>32×32×64 兩個輸入：相加 64 channel、串接 128 channel。</li>
+      <li>優點：邊界精細；代價：要保留 encoder 特徵圖、channel 加倍，<strong>吃記憶體</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:8">
+    <h3>SegNet</h3>
+    <ul>
+      <li>max pooling 時記下<strong>最大值的位置（index）</strong>，decoder unpooling 放回原位、其他補 0，再卷積填滿。</li>
+      <li>只存位置 → 省記憶體（適合自駕車即時）；沒傳特徵內容 → 邊界不如 U-Net，非最大值無法還原。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:9">
+    <h3>Mask R-CNN</h3>
+    <ul>
+      <li>Faster R-CNN ＋ <strong>mask 分支</strong> ＋ RoIAlign；缺點：模型大、約 5 fps，不適合即時。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:10">
+    <h3>RoIAlign</h3>
+    <ul>
+      <li>RoIPool 兩次四捨五入 → 位置偏移，mask 對不準；RoIAlign 保留小數、用<strong>雙線性內插</strong>取樣。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:11">
+    <h3>分割指標：PA、IoU、mIoU、Dice</h3>
+    <ul>
+      <li>PA = 正確像素 ÷ 全部；背景多時會高估（970 背景／30 前景全猜背景 → <strong>0.97</strong>）。</li>
+      <li>IoU = 交集 ÷ 聯集；mIoU = 各類 IoU 平均、<strong>每類權重相同</strong>（0.9、0.6、0.3 → 0.6；全猜背景的 0.9 與 0 → 0.45）。</li>
+      <li>Dice = 2 × 交集 ÷（預測＋真實）＝ 2TP ÷ (2TP + FP + FN)，<strong>不看 TN</strong>，適合小病灶；Dice = 2·IoU ÷ (1 + IoU)。</li>
+      <li>例：真實 50、預測 30、交集 20 → Dice <strong>0.5</strong>、IoU 0.33；IoU 0.6 → Dice 0.75。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c7:12">
+    <h3>四種分割模型的比較</h3>
+    <ul>
+      <li>FCN 相加 2 條、U-Net 每層串接、SegNet 傳位置索引、Mask R-CNN 做實例分割；即時又省記憶體 → SegNet。</li>
+    </ul>
+  </section>
+  <p class="rv-skip">考題沒出到：影像分割與傳統像素分群（K-means）。</p>
+
+  <!-- ============ C8 ============ -->
+  <h2 id="rv-c8" class="rv-ch">C8 生成模型 <a class="rv-link" href="c8.html">看筆記 ↗</a></h2>
+
+  <section class="rv-topic" data-at="c8:1">
+    <h3>Autoencoder 的架構與訓練</h3>
+    <ul>
+      <li>Encoder → <strong>Bottleneck</strong> → Decoder；Decoder 的輸入是瓶頸層的表徵。</li>
+      <li>目標就是<strong>輸入本身</strong>（非監督），loss 用 MSE 或 BCE；輸入特徵彼此相關時壓縮效果好。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:2">
+    <h3>AE 的應用</h3>
+    <ul>
+      <li>去雜訊、修補：輸入故意弄壞、目標是乾淨原圖。以圖找圖：比 <strong>Encoder 向量</strong>的距離。</li>
+      <li>異常偵測：只用良品訓練，重建誤差大的是異常；誤差低不保證沒瑕疵。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:3">
+    <h3>AE 的限制</h3>
+    <ul>
+      <li><strong>有損壓縮</strong>：重建比原圖差。<strong>資料特定性</strong>：MNIST 訓練的 AE 重建字母會變差（也正是異常偵測成立的原因）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:4">
+    <h3>AE 不能生成 → VAE</h3>
+    <ul>
+      <li>AE 把圖壓成<strong>一個點</strong>，潛在空間不連續；VAE 壓成<strong>一個分布</strong>，連續平滑。</li>
+      <li>VAE 生成新圖：從 N(0, 1) 抽 z 送進 Decoder（不需要 Encoder）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:5">
+    <h3>VAE 的編碼器與重參數化</h3>
+    <ul>
+      <li>Encoder 輸出 μ（中心）與 σ（範圍）；<strong>z = μ + σ ⊙ ε，ε ~ N(0, 1)</strong>。例：2 + 0.5 × 1.2 = 2.6。</li>
+      <li>直接抽樣時 z 和 μ、σ 沒有算式，梯度傳不回 Encoder；z 每次不同 → Decoder 學會解讀一個區域。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:6">
+    <h3>VAE 的損失函數</h3>
+    <ul>
+      <li>重建損失（讓 σ → 0、退化回 AE）＋ <strong>KL 散度</strong>（拉向 N(0, 1)、消除斷層），兩者拔河。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:7">
+    <h3>VAE 的缺點</h3>
+    <ul>
+      <li>影像<strong>模糊</strong>：同一個 z 對應多張圖，MSE 的最佳解是平均（像兩張照片半透明疊在一起）。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:8">
+    <h3>GAN 的組成</h3>
+    <ul>
+      <li>生成器：雜訊 z → 合成樣本（偽鈔製造者）；判別器：輸出是真圖的機率（鑑定專家）。</li>
+      <li>不逐像素 MSE，而是判斷「像不像真的」→ 比 VAE 清晰。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:9">
+    <h3>GAN 的損失函數</h3>
+    <ul>
+      <li>D 輸出 0.9 = 認為九成是真圖。D 做 BCE（真 1、假 0）；G 把假圖標成「真」再算 BCE。</li>
+      <li>D(G(z)) 0.1 → 0.6：L_G 2.303 → 0.511 下降、L_D 0.211 → 1.022 上升。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:10">
+    <h3>GAN 的訓練流程與停止時機</h3>
+    <ul>
+      <li>訓練 D：雜訊 → G 產生假樣本，和真實樣本混在一起分類。訓練 G：<strong>D 權重凍結但梯度通過 D</strong>。</li>
+      <li>平衡點 D 輸出 <strong>0.5、0.5</strong>；loss 不會穩定下降 → 看生成圖或 <strong>FID（越低越好）</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:11">
+    <h3>GAN 的挑戰</h3>
+    <ul>
+      <li>訓練不穩定、對超參數敏感（D 太強 → 長期 0.99／0.01，G 學不動，調學習率）。</li>
+      <li><strong>Mode Collapse</strong>：只畫 1 和 7，G 一直產生少數騙得過 D 的樣式。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:12">
+    <h3>GAN 的應用</h3>
+    <ul>
+      <li>Image-to-Image（pix2pix 白天 → 夜景）、Text-to-Image（StackGAN）、Semantic-to-Photo（語意圖 → 街景）、超解析度（SRGAN）。</li>
+      <li>用 GAN 擴增病灶資料：要用<strong>真實測試影像</strong>比較擴增前後。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:13">
+    <h3>Diffusion 的 Forward 與 Reverse</h3>
+    <ul>
+      <li>Forward：固定規則逐步加高斯雜訊，<strong>不需訓練</strong>；Reverse：訓練網路<strong>預測雜訊</strong>再減掉，一步步還原。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:14">
+    <h3>Diffusion 的網路架構</h3>
+    <ul>
+      <li>U-Net 接收 x_t 與 t，輸出預測的雜訊。Time Embedding：讓模型知道雜訊多少（t 大先猜輪廓、t 小修細節）。</li>
+      <li>Conditioning：CLIP 把文字轉向量，經 <strong>Cross-Attention</strong> 注入 U-Net。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:15">
+    <h3>Latent Diffusion Model</h3>
+    <ul>
+      <li>VAE 先把圖壓到潛在空間（約 78 萬 → 1.6 萬個數值），在那裡擴散，最後 Decoder 還原；代表 Stable Diffusion。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c8:16">
+    <h3>VAE、GAN、Diffusion 比較</h3>
+    <ul>
+      <li>VAE：穩定、快，但模糊。GAN：銳利、快，但不穩、易 mode collapse。Diffusion：銳利細緻、多樣、穩定，但<strong>多步去噪很慢</strong>。</li>
+    </ul>
+  </section>
+
+  <!-- ============ C9 ============ -->
+  <h2 id="rv-c9" class="rv-ch">C9 網路壓縮 <a class="rv-link" href="c9.html">看筆記 ↗</a></h2>
+
+  <section class="rv-topic" data-at="c9:1">
+    <h3>為什麼需要網路壓縮</h3>
+    <ul>
+      <li>目標：<strong>維持表現下減少參數或計算</strong>，放到手機、IoT；好處：省空間、低延遲、省電、保護隱私。</li>
+      <li>大模型<strong>過度參數化</strong>、有冗餘；double descent：測試誤差先降、再升、又降。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:2">
+    <h3>Pruning 的流程</h3>
+    <ul>
+      <li>大模型 → 評估重要性 → 剪 → <strong>微調</strong> → 重複；每次剪一點，一次剪太多救不回來。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:3">
+    <h3>Weight vs Neuron Pruning</h3>
+    <ul>
+      <li>Weight：剪個別權重（非結構化），矩陣大小不變，要稀疏格式，<strong>GPU 難加速</strong>。</li>
+      <li>Neuron：剪整個神經元（結構化），矩陣直接變小、容易加速。例：8-10-4 剪 3 個隱藏神經元 → 3 × (8 + 4) = <strong>36</strong> 個權重。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:4">
+    <h3>APoZ</h3>
+    <ul>
+      <li>神經元經 ReLU 後輸出為 0 的平均比例；越高越先剪。但它是平均，可能忽略少數類別上的關鍵作用。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:5">
+    <h3>彩券假說</h3>
+    <ul>
+      <li>大網路含很多子網路，剪枝找出中獎的那張；要用<strong>原本的初始值</strong>重訓才成功，重新隨機初始化會失敗。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:6">
+    <h3>Knowledge Distillation 的概念</h3>
+    <ul>
+      <li>學生學老師的 <strong>soft label</strong>（各類機率分布），比 one-hot 多了類別相似關係。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:7">
+    <h3>溫度 T 與 KD 的 Loss</h3>
+    <ul>
+      <li>T 越大分布越平滑（[5, 2, 0]：T = 1 → 0.946／0.047／0.006；T = 5 → 0.522／0.286／0.192）。</li>
+      <li>L = α·L_hard（CE）＋(1 − α)·<strong>T²</strong>·L_soft（KL）；乘 T² 補償梯度縮小 1/T²。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:8">
+    <h3>KD 的種類</h3>
+    <ul>
+      <li>Response：只學輸出（只拿得到老師輸出時用）。Feature：學中間層，通道不同加 <strong>1×1 卷積</strong>（128 → 512）再 MSE。</li>
+      <li>Relation：學樣本兩兩關係（保留距離順序即可，維度不同也行），成本 <strong>O(N²)</strong>。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:9">
+    <h3>量化</h3>
+    <ul>
+      <li>FP32 → INT8：記憶體變 1/4（減少 <strong>75%</strong>）、整數運算快又省電；代價是量化誤差。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:10">
+    <h3>對稱與非對稱量化</h3>
+    <ul>
+      <li>對稱：以 0 為中心、Z = 0；非對稱：依 min、max 設範圍、有 Z，適合 <strong>ReLU 後全正</strong>的資料。</li>
+      <li>例：最大絕對值 12.7、−127～127 → S = <strong>0.1</strong>；2.34 → 23 → 反量化 2.3、誤差 0.04。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:11">
+    <h3>PTQ、QAT 與 STE</h3>
+    <ul>
+      <li>PTQ：訓練後量化、不重訓，用 <strong>calibration set</strong> 統計激活值範圍決定 S、Z。</li>
+      <li>QAT：訓練時假量化，準確率較好；<strong>STE</strong>：round 的梯度幾乎為 0，反向時當恆等函數。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:12">
+    <h3>Weight Clustering</h3>
+    <ul>
+      <li>相近權重分 K 群共用中心；存碼本＋每個權重 log₂K bit 編號。</li>
+      <li>共享中心的梯度 = 同群梯度<strong>相加</strong>（0.2 − 0.1 + 0.4 = 0.5）；L_cluster 例 {−0.8, 0.6, 1.1} 對 {−1, 1} → 0.21。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:13">
+    <h3>Dynamic Computation</h3>
+    <ul>
+      <li>Early Exit：信心 ≥ 門檻就提早輸出（0.85 門檻：0.90 輸出、0.70 繼續）；降低門檻更省但易錯，早退點多也有額外分類器成本。</li>
+      <li>成本例：2、5、10，各 50%、30%、20% 退出 → 平均 4.5，減少 <strong>55%</strong>。</li>
+      <li>Layer Skipping 調深度、Dynamic Width 調寬度。</li>
+    </ul>
+  </section>
+  <section class="rv-topic" data-at="c9:14">
+    <h3>方法比較與組合</h3>
+    <ul>
+      <li>可以組合：剪枝 → 蒸餾補準確率 → 量化。PTQ 不用重訓；剪枝要微調、KD 要訓練學生、QAT 要訓練。</li>
+    </ul>
+  </section>
+
+  <footer>內容取自各章網頁筆記（2. 章節大綱與問答閱讀筆記）；考法依期末題目自動統計。</footer>
+</main>
+</div>
+</body>
+</html>
