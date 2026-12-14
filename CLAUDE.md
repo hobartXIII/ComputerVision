@@ -36,7 +36,7 @@
 
 同一章分成多份講義時，後面的部分用 `c<n>-<part>.html`（例如 C4 Part 2 是 `c4-2.html`，頁首顯示「C4-2」）。
 
-C6～C9 是期末範圍，使用者 2026-12-12 決定只做網頁、不建 Notion 頁面（表中 Notion 欄為 —），問答閱讀筆記照 C0～C5 的完整度寫；題庫（quiz／exam）尚未加入這幾章。
+C6～C9 是期末範圍，使用者 2026-12-12 決定只做網頁、不建 Notion 頁面（表中 Notion 欄為 —），問答閱讀筆記照 C0～C5 的完整度寫。2026-12-15 已把這幾章加進題庫與考題頁，見下方「期末題目」。
 
 C4 講義標註 (Skip) 的 LeNet、AlexNet、EfficientNet 不在考試範圍，頁面保留但標「不考」。
 
@@ -61,13 +61,14 @@ tools/merge-highlights.js  把頁面匯出的螢光筆 JSON 合併進 highlights
 tools/build-exam-content.js 從各章問答閱讀筆記產生 chapters/exam-content.js（Node）
 chapters/c<n>.html    每章一頁，檔名與講義章號一致
 chapters/c<n>.js      該章的互動元件，每個元件一個 IIFE，對應 HTML 裡的 .widget#w-xxx
-chapters/quiz.html    期中模擬題庫（練習、模擬考、錯題本），見下方「期中模擬題庫」
+chapters/quiz.html    模擬題庫（練習、模擬考、錯題本；期中 C0～C5、期末 C6～C9），見下方「期中模擬題庫」「期末題目」
 chapters/quiz.js      題庫的畫面與作答邏輯
 chapters/quiz-data.js 題庫資料 window.QUIZ_DATA（選擇 210 題、問答 85 題）
 chapters/exam.html    考題問答（題目 → 輸入框 → 正確答案），見下方「考題問答」
 chapters/exam.js      考題問答的畫面；輸入的答案存在 localStorage `cv-exam-input`
 chapters/exam-content.js 考題頁的內容整理 window.EXAM_CONTENT（由 tools/build-exam-content.js 產生）
-chapters/exam-data.js 考題問答資料 window.EXAM_DATA（68 題）
+chapters/exam-data.js 考題問答資料 window.EXAM_DATA（期中 68 題）
+chapters/final-data.js 期末題目 window.FINAL_DATA（C6～C9 選擇 131 題、問答 79 題），題庫頁與考題頁共用
 ```
 
 - 所有 script 都用 `defer` 載入，順序是 KaTeX → `highlighter.js` → `common.js` → `c<n>.js`；樣式是 `style.css` → `highlighter.css`。新增頁面時兩個都要加。不能用 ES modules，因為用 `file://` 直接開啟時會被擋。
@@ -211,6 +212,17 @@ C3 門檻元件的分數是依常態分位數排列產生的，讓門檻 0.5 剛
 - 內容整理：`chapters/exam-content.js`（`window.EXAM_CONTENT`）由 `node tools/build-exam-content.js` 從各章「❓ 問答閱讀筆記」抽出，**不要手改**；改了任何一章的問答閱讀筆記要重跑。每段的標題寫在腳本的 `LABELS`，題數對不上時腳本會報錯。
 - 考題：`chapters/exam-data.js`（`window.EXAM_DATA`，68 題），格式 `{ ch, at, q, a }`，`at` 是放在哪段內容下面（`章:問答閱讀筆記第幾題`，例如 `c4-2:3`）。題目用考卷問法（「請說明…」「…的主要目的為何？」）；答案是**完整句子**，不要摘要成關鍵字。`a` 是純文字（`textContent`、`white-space: pre-line`），換行就是分段，不寫 HTML 或 KaTeX。使用者說考試作答不會寫出複雜公式，所以 `a` 用**白話文字＋「例：」數值例子**說明，不放符號公式；公式放在選填的 `f`（TeX，兩式以上用 `gathered` 分行，手機才不會被切掉）與 `fn`（符號的白話說明），顯示在答案下方「📐 公式（參考）」。使用者貼的範例題（ML vs DL、SVM vs KNN、PCA、Forward Propagation、Precision／Recall／Accuracy、SqueezeNet 縮小模型的好處等）題目與答案照抄。(Skip) 的內容與太難的推導不出。
 - 輸入的答案存在 localStorage `cv-exam-input`（以題目在 `EXAM_DATA` 的位置為 key，新題目接在各章最後面以免錯位）。
+
+## 期末題目
+
+- 期末考 2026-12-17，題型和期中考相同：選擇 20 題 × 3 分、簡答 8 題 × 5 分，範圍 C6～C9。
+- `chapters/final-data.js`（`window.FINAL_DATA`）：題庫頁與考題頁共用，使用者 2026-12-15 要求「去掉重複、製作期末複習講義與練習題、依期中考風格擴充」。
+  - 來源：練習網站 SmartyPantsPal 的 C6～C9 選擇題與簡答題（每週各跑 5 次，原始紀錄在本機的 `final-practice-mcq.md`、`final-practice-short.md`，不 commit），去掉重複後**改寫成自己的文字**（repo 公開，不照抄網站題目）；另依期中考題型擴充：選擇題「下列何者正確」、情境題、小計算，簡答題多小題「(1)…(2)…」、「列出兩個…」、「各寫一個優點與一個缺點」。
+  - 選擇題 `{ id: 'fm<n>', n, ch, page, q, o, a, e }`，問答題 `{ id: 'fs<n>', n, ch, page, at, q, a }`；`ch` 是篩選用的章（C6-2 併入 `c6`），`at` 是考題頁放在哪段內容下面。問答的 `a` 是純文字（`\n` 分段），考題頁直接顯示，題庫頁轉成 HTML。文字裡不要用 `<`、`>`、`&`（用「＜」等全形字）。
+  - 選擇題正確答案的位置已平衡：C6 A11／B10／C10／D10，C7、C8、C9 各為 7／8／7／8；新題接在最後，不重新編號（錯題本用 id）。
+- 題庫頁：「範圍」可切換「期末 C6～C9」（預設）與「期中 C0～C5」；模擬考預設選擇 20 題、問答 8 題，比照期末考。題號顯示「期末選擇 n」「期末問答 n」，和期中題區分。
+- 考題頁：頁首「考試」切換期末（預設）／期中；期末依 C6、C6-2、C7、C8、C9 排列，標「期末範圍」。期末題輸入的答案在 `cv-exam-input` 裡以 `f:<id>` 為 key，期中題仍用在 `EXAM_DATA` 的位置。
+- 驗證：模擬考 20＋8、選擇答對 10 題 → 50 分；考題頁期末 79 題、期中 68 題，沒有 `.katex-error`；390px 寬度淺色、深色都不橫向捲動。
 
 ## 新增一章的流程
 

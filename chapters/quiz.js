@@ -1,4 +1,4 @@
-/* 期中模擬題庫：練習模式、模擬考模式、錯題本（題目在 quiz-data.js） */
+/* 模擬題庫（期中 C0～C5、期末 C6～C9）：練習模式、模擬考模式、錯題本（題目在 quiz-data.js） */
 (function () {
   'use strict';
   const { el, $, $$ } = window.CV;
@@ -7,11 +7,25 @@
   const CHS = [
     { id: 'c0', no: 'C0' }, { id: 'c1', no: 'C1' }, { id: 'c2', no: 'C2' }, { id: 'c3', no: 'C3' },
     { id: 'c4', no: 'C4（含 DenseNet）' }, { id: 'c5', no: 'C5' },
+    { id: 'c6', no: 'C6（含 Part 2）' }, { id: 'c7', no: 'C7' }, { id: 'c8', no: 'C8' }, { id: 'c9', no: 'C9' },
   ];
-  const PAGE_NO = { c0: 'C0', c1: 'C1', c2: 'C2', c3: 'C3', c4: 'C4', 'c4-2': 'C4-2', c5: 'C5' };
+  const PAGE_NO = {
+    c0: 'C0', c1: 'C1', c2: 'C2', c3: 'C3', c4: 'C4', 'c4-2': 'C4-2', c5: 'C5',
+    c6: 'C6', 'c6-2': 'C6-2', c7: 'C7', c8: 'C8', c9: 'C9',
+  };
+  // 範圍：期末 C6～C9（預設）、期中 C0～C5
+  const RANGES = [
+    { id: 'final', text: '期末 C6～C9', chs: ['c6', 'c7', 'c8', 'c9'] },
+    { id: 'mid', text: '期中 C0～C5', chs: ['c0', 'c1', 'c2', 'c3', 'c4', 'c5'] },
+  ];
+  // 期末題的問答答案是純文字（\n 分段），轉成 HTML
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const FIN = window.FINAL_DATA || { mcq: [], short: [] };
   const ALL = [
     ...DATA.mcq.map((q) => Object.assign({ type: 'mcq' }, q)),
+    ...FIN.mcq.map((q) => Object.assign({ type: 'mcq', final: true }, q)),
     ...DATA.short.map((q) => Object.assign({ type: 'short' }, q)),
+    ...FIN.short.map((q) => Object.assign({ type: 'short', final: true }, q, { a: esc(q.a).replace(/\n/g, '<br>') })),
   ];
   const BY_ID = new Map(ALL.map((q) => [q.id, q]));
 
@@ -55,8 +69,8 @@
 
   /* ---------- 設定（練習、模擬考共用章節） ---------- */
   const settings = {
-    chs: new Set(CHS.map((c) => c.id)),
-    type: 'mcq', order: 'seq', onlyWrong: false, nMcq: 25, nShort: 5,
+    chs: new Set(RANGES[0].chs),
+    type: 'mcq', order: 'seq', onlyWrong: false, nMcq: 20, nShort: 8,   // 期末考：選擇 20 題、問答 8 題
   };
   const pool = (type) => ALL.filter((q) => (type === 'both' || q.type === type) && settings.chs.has(q.ch));
 
@@ -74,12 +88,21 @@
       b.setAttribute('aria-pressed', String(settings.chs.has(c.id)));
       seg.append(b);
     }
+    const sync = () => $$('button', seg).forEach((x, k) => x.setAttribute('aria-pressed', String(settings.chs.has(CHS[k].id))));
     const all = btn('全選', () => {
       CHS.forEach((c) => settings.chs.add(c.id));
-      $$('button', seg).forEach((x) => x.setAttribute('aria-pressed', 'true'));
+      sync();
       onChange();
     });
-    return el('div', { class: 'qz-bar' }, [el('span', { class: 'lbl', text: '章節' }), seg, all]);
+    const ranges = RANGES.map((r) => btn(r.text, () => {
+      settings.chs = new Set(r.chs);
+      sync();
+      onChange();
+    }));
+    return el('div', {}, [
+      el('div', { class: 'qz-bar' }, [el('span', { class: 'lbl', text: '範圍' }), ...ranges, all]),
+      el('div', { class: 'qz-bar' }, [el('span', { class: 'lbl', text: '章節' }), seg]),
+    ]);
   }
 
   function choiceBar(label, key, options, onChange) {
@@ -99,7 +122,7 @@
   /* ---------- 題目卡片 ---------- */
   function meta(q, idx) {
     return el('div', { class: 'qz-meta' }, [
-      el('span', { text: (idx ? `第 ${idx} 題　·　` : '') + `${PAGE_NO[q.page]}　·　${q.type === 'mcq' ? '選擇' : '問答'} ${q.n}` }),
+      el('span', { text: (idx ? `第 ${idx} 題　·　` : '') + `${PAGE_NO[q.page]}　·　${q.final ? '期末' : ''}${q.type === 'mcq' ? '選擇' : '問答'} ${q.n}` }),
       q.star ? el('span', { class: 'tag add', text: '⭐ 模擬考／老師提過' }) : null,
       el('a', { href: q.page + '.html', target: '_blank', rel: 'noopener', text: '看筆記 ↗' }),
     ]);
@@ -354,10 +377,10 @@
     };
     panel.replaceChildren(el('div', { class: 'widget' }, [
       el('p', { class: 'w-title', text: '模擬考模式' }),
-      el('p', { class: 'w-desc', text: '從選定的章節隨機抽題，全部作答完再交卷。交卷後顯示分數、各章答對率與解析；答錯的選擇題會加進錯題本。問答題交卷後看參考答案自評。' }),
+      el('p', { class: 'w-desc', text: '從選定的章節隨機抽題，全部作答完再交卷。交卷後顯示分數、各章答對率與解析；答錯的選擇題會加進錯題本。問答題交卷後看參考答案自評。預設比照期末考：範圍 C6～C9、選擇 20 題、問答 8 題。' }),
       chapterBar(upd),
-      choiceBar('選擇題', 'nMcq', [[10, '10 題'], [25, '25 題'], [50, '50 題']], upd),
-      choiceBar('問答題', 'nShort', [[0, '不考'], [3, '3 題'], [5, '5 題'], [10, '10 題']], upd),
+      choiceBar('選擇題', 'nMcq', [[10, '10 題'], [20, '20 題'], [25, '25 題'], [50, '50 題']], upd),
+      choiceBar('問答題', 'nShort', [[0, '不考'], [3, '3 題'], [5, '5 題'], [8, '8 題'], [10, '10 題']], upd),
       el('div', { class: 'qz-bar' }, [start, info]),
     ]));
     upd();
