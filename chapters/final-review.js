@@ -16,10 +16,26 @@
         `選擇 ${g.mcq.length} 題、問答 ${g.short.length} 題`,
       ]);
       const box = el('div', { class: 'rv-exam' }, [head]);
+      // 問答題：題目＋參考答案（a 以 \n 分段）
       if (g.short.length) {
-        box.append(el('details', {}, [
-          el('summary', { text: '問答題怎麼問' }),
-          el('ol', {}, g.short.map((q) => el('li', { text: q.q }))),
+        box.append(el('details', { class: 'rv-q' }, [
+          el('summary', { text: `問答題（${g.short.length} 題，附參考答案）` }),
+          el('ol', {}, g.short.map((q) => el('li', {}, [
+            el('p', { class: 'rv-qq', text: q.q }),
+            el('div', { class: 'rv-qa' }, q.a.split('\n').map((t) => el('p', { text: t }))),
+          ]))),
+        ]));
+      }
+      // 選擇題：題目、選項（正解標示）、解析
+      if (g.mcq.length) {
+        box.append(el('details', { class: 'rv-q' }, [
+          el('summary', { text: `選擇題（${g.mcq.length} 題，附答案）` }),
+          el('ol', {}, g.mcq.map((q) => el('li', {}, [
+            el('p', { class: 'rv-qq', text: q.q }),
+            el('ol', { class: 'rv-opts', type: 'A' }, q.o.map((o, i) =>
+              el('li', { class: i === q.a ? 'ok' : '', text: i === q.a ? `${o} ✔` : o }))),
+            el('div', { class: 'rv-qa' }, [el('p', { text: `答案 ${'ABCD'[q.a]}：${q.e}` })]),
+          ]))),
         ]));
       }
       sec.append(box);

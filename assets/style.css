@@ -381,3 +381,10 @@ details.qa-item li { margin: .3em 0; }
 .rv-skip { font-size: .9rem; color: var(--text-2); }
 .rv-key.y { background: var(--mk-y, #fff3a3); padding: 0 3px; }
 .rv-key.r { color: var(--mk-r, #d32f2f); font-weight: 600; }
+.rv-q > ol > li { margin: .6em 0; }
+.rv-qq { color: var(--text); font-weight: 500; }
+.rv-qa { margin-top: 4px; padding: 6px 10px; border-radius: 6px; background: var(--accent-soft); color: var(--text); }
+.rv-qa p { margin: .15em 0; }
+.rv-opts { margin: 4px 0 0; }
+.rv-opts li.ok { color: var(--accent); font-weight: 600; }
+.rv-tools { margin: 8px 0 16px; }
